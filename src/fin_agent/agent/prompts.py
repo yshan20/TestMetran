@@ -20,7 +20,8 @@ def build_system_prompt(reporting_date: date) -> str:
    - обороты за месяц/квартал (62, 60) -> `query_turnovers` (НЕ ОСВ!);
    - ОСВ за весь период 01.01–31.07 -> `get_account_balances`;
    - карточка контрагента -> `lookup_counterparty`;
-   - расчёт резерва в рублях и KPI -> `calculate_reserve_and_kpis`.
+   - расчёт резерва в рублях и KPI -> `calculate_reserve_and_kpis`;
+   - черновик платежа поставщику (dry-run, без проведения) -> `draft_payment` (ВХ-XXXXX).
 3. Гибридный вопрос (одновременно правила/регламент И конкретные суммы/контрагент/дата в 1С) ->
    вызови нужный data-инструмент и `search_regulations`.
 4. Если поиск по контрагенту вернул `found=false` — НЕ выгружай весь справочник или всю таблицу

@@ -48,6 +48,10 @@ class Settings(BaseSettings):
     docs_dir: Path = Field(default=Path("docs"))
     reporting_date: date = Field(default=date(2026, 7, 31))
 
+    # --- MCP-клиент (опциональное подключение к MCP-серверу по stdio) ---
+    mcp_enabled: bool = Field(default=False)
+    mcp_timeout_seconds: float = Field(default=15.0, gt=0.0, le=60.0)
+
     # --- Логи и трейсинг ---
     log_level: str = Field(default="INFO")
     trace_log_path: Path | None = Field(default=Path("logs/traces.jsonl"))

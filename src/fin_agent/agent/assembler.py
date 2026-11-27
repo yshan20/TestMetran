@@ -255,6 +255,50 @@ def _render_reserve(payload: dict[str, Any]) -> str:
     ).strip()
 
 
+def _render_payment_draft(payload: dict[str, Any]) -> str:
+    base = (
+        f"Подготовлен черновик платёжного поручения {payload['draft_id']} "
+        f"(ссылка: {payload['draft_uri']}, просмотр: {payload['review_endpoint']}; "
+        f"статус: pending_human_approval, dry_run=true, НЕ проведён): "
+        f"плательщик {payload['payer_name']} (сч. {payload['payer_account']}) → "
+        f"получатель {payload['recipient_name']} (ИНН {payload['recipient_inn']}), "
+        f"счёт {payload['invoice_number']} от {payload['invoice_date']} "
+        f"(срок {payload['due_date']}), сумма к оплате {_fmt_money(payload['payment_amount'])} RUB "
+        f"(остаток после оплаты: {_fmt_money(payload['remaining_after_payment'])} RUB), "
+        f"дата платежа {payload['payment_date']}, назначение: «{payload['purpose']}». "
+        f"Требуется ручное согласование: {', '.join(payload.get('approvers', []))}."
+    )
+    if payload.get("mutual_receivable_offset_warning"):
+        base += f" {payload['mutual_receivable_offset_warning']}"
+    return base
+
+
+def _render_debt_snapshot(payload: dict[str, Any]) -> str:
+    rep_date = payload.get("reporting_date", "2026-07-31")
+    if payload.get("scope") == "counterparty":
+        return (
+            f"Снимок задолженности (MCP debt_snapshot) по {payload['counterparty']} "
+            f"(ИНН {payload['inn']}, тип {payload['type']}) на {rep_date}: "
+            f"дебиторская задолженность (должен компании) — "
+            f"{_fmt_money(payload['receivable_total'])} RUB; "
+            f"кредиторская задолженность (компания должна) — "
+            f"{_fmt_money(payload['payable_total'])} RUB; "
+            f"нетто-позиция (ДЗ − КЗ) — {_fmt_money(payload['net_position'])} RUB."
+        )
+    return (
+        f"Сводный снимок задолженности компании (MCP debt_snapshot) на {rep_date}: "
+        f"общая ДЗ — {_fmt_money(payload['total_receivables'])} RUB "
+        f"(просрочено {_fmt_money(payload['overdue_receivables'])} RUB, "
+        f"{_fmt_money(payload['overdue_share_pct'])}%; >90 дн. — "
+        f"{_fmt_money(payload['over_90_share_pct'])}%), "
+        f"общая КЗ поставщикам — {_fmt_money(payload['total_payables'])} RUB "
+        f"(просрочено {_fmt_money(payload['overdue_payables'])} RUB), "
+        f"остаток на сч. 51 — {_fmt_money(payload['cash_51_balance'])} RUB, "
+        f"оценочный резерв по ст. 266 НК РФ — {_fmt_money(payload['estimated_reserve'])} RUB "
+        f"(допущение п. 4.2 УП: данные об обеспечении отсутствуют)."
+    )
+
+
 def _render_data_tool_summary(res: ToolExecutionResult) -> str:
     payload = res.payload if isinstance(res.payload, dict) else {}
     if res.tool_name == "query_receivables":
@@ -269,6 +313,10 @@ def _render_data_tool_summary(res: ToolExecutionResult) -> str:
         return _render_counterparty(payload)
     if res.tool_name == "calculate_reserve_and_kpis":
         return _render_reserve(payload)
+    if res.tool_name == "draft_payment":
+        return _render_payment_draft(payload)
+    if res.tool_name == "debt_snapshot":
+        return _render_debt_snapshot(payload)
     return ""
 
 

@@ -692,3 +692,180 @@ class SqliteFinanceRepository:
             "all_record_ids": [r["invoice"] for r in rows],
             "file": "receivables.csv",
         }
+
+    def get_received_invoice_for_draft(self, invoice_number: str) -> dict[str, Any]:
+        """Возвращает проверенные реквизиты входящего счёта поставщика для черновика платежа."""
+        cleaned = invoice_number.strip()
+        inv_rows = self._fetchall(
+            """
+            SELECT number, date, counterparty, amount_text, paid_text, remaining_text,
+                   term_days, due_date, status, overdue_days
+            FROM invoices_received
+            WHERE number = ?
+            """,
+            (cleaned,),
+        )
+        if not inv_rows:
+            return {"found": False, "invoice_number": cleaned}
+
+        inv = inv_rows[0]
+        cp_rows = self._fetchall(
+            "SELECT name, inn, type, region, manager FROM counterparties WHERE name = ?",
+            (inv["counterparty"],),
+        )
+        if not cp_rows:
+            return {"found": False, "invoice_number": cleaned}
+        cp = cp_rows[0]
+
+        bal_rows = self._fetchall(
+            "SELECT balance_end_dt FROM account_balances WHERE account = '51'"
+        )
+        cash_51 = (
+            round_money(to_decimal(bal_rows[0]["balance_end_dt"]))
+            if bal_rows
+            else Decimal("0.00")
+        )
+
+        # Проверяем наличие встречной ДЗ (актуально для контрагентов типа both, например ООО Вектор)
+        rec_rows = self._fetchall(
+            "SELECT invoice, amount_text, overdue_days, status FROM receivables "
+            "WHERE counterparty = ?",
+            (inv["counterparty"],),
+        )
+        mutual_dz = sum_money(to_decimal(r["amount_text"]) for r in rec_rows)
+        mutual_ids = [r["invoice"] for r in rec_rows]
+
+        return {
+            "found": True,
+            "invoice_number": inv["number"],
+            "invoice_date": inv["date"],
+            "due_date": inv["due_date"],
+            "status": inv["status"],
+            "overdue_days": int(inv["overdue_days"]),
+            "invoice_amount": round_money(to_decimal(inv["amount_text"])),
+            "already_paid": round_money(to_decimal(inv["paid_text"])),
+            "remaining": round_money(to_decimal(inv["remaining_text"])),
+            "recipient_name": cp["name"],
+            "recipient_inn": cp["inn"],
+            "recipient_type": cp["type"],
+            "cash_51_balance": cash_51,
+            "mutual_receivable_total": mutual_dz,
+            "mutual_receivable_ids": mutual_ids,
+        }
+
+    def get_debt_snapshot(self, counterparty: str | None = None) -> dict[str, Any]:
+        """Сводный снимок задолженности (ДЗ, КЗ, остаток сч. 51, резерв) для MCP `debt_snapshot`."""
+        if counterparty:
+            matches = self.resolve_counterparties(counterparty)
+            if not matches:
+                return {
+                    "found": False,
+                    "scope": "counterparty",
+                    "counterparty_query": counterparty,
+                    "message": f"Контрагент '{counterparty}' не найден в справочнике.",
+                    "record_ids": [],
+                }
+            cp = matches[0]
+            rec = self.query_receivables(counterparty=cp["name"])
+            pay = self.query_payables(counterparty=cp["name"])
+            net = round_money(rec["total"] - pay["total"])
+            return {
+                "found": True,
+                "scope": "counterparty",
+                "reporting_date": self._reporting_date.isoformat(),
+                "counterparty": cp["name"],
+                "inn": cp["inn"],
+                "type": cp["type"],
+                "region": cp["region"],
+                "manager": cp["manager"],
+                "receivable_total": rec["total"],
+                "receivable_expression": rec["expression"],
+                "receivable_ids": rec["record_ids"],
+                "payable_total": pay["total"],
+                "payable_expression": pay["expression"],
+                "payable_ids": pay["record_ids"],
+                "net_position": net,
+            }
+
+        reserve = self.calculate_reserve_and_kpis()
+        payables = self.query_payables()
+        overdue_payables = self.query_payables(status="overdue")
+        bal51 = self.get_account_balances(account="51")
+        cash_51 = (
+            bal51["records"][0]["balance_end_dt"] if bal51["records"] else Decimal("0.00")
+        )
+        return {
+            "found": True,
+            "scope": "company",
+            "reporting_date": self._reporting_date.isoformat(),
+            "total_receivables": reserve["total_receivables"],
+            "overdue_receivables": reserve["overdue_receivables"],
+            "overdue_share_pct": reserve["overdue_share_pct"],
+            "over_90_share_pct": reserve["over_90_share_pct"],
+            "total_payables": payables["total"],
+            "overdue_payables": overdue_payables["total"],
+            "cash_51_balance": cash_51,
+            "estimated_reserve": reserve["total_reserve"],
+            "reserve_expression": reserve["reserve_expression"],
+            "reserve_record_ids": reserve["reserve_record_ids"],
+            "receivable_record_ids": reserve["all_record_ids"],
+            "payable_record_ids": payables["record_ids"],
+            "data_limitation": reserve["data_limitation"],
+        }
+
+    def get_overdue_registry(self, min_overdue_days: int = 1) -> dict[str, Any]:
+        """Реестр просроченной ДЗ по стадиям регламента с неустойкой 0,1%/день (>=30 дн.)."""
+        rec = self.query_receivables(status="overdue", min_overdue_days=min_overdue_days)
+        stage_defs = [
+            ("Стадия 1 (1–15 дн.)", 1, 15),
+            ("Стадия 2 (16–30 дн.)", 16, 30),
+            ("Стадия 3 (31–60 дн.)", 31, 60),
+            ("Стадия 4 (61–90 дн.)", 61, 90),
+            ("Стадия 5 (> 90 дн.)", 91, 10_000),
+        ]
+        items: list[dict[str, Any]] = []
+        penalties: list[Decimal] = []
+        stage_totals: dict[str, Decimal] = {name: Decimal("0.00") for name, _, _ in stage_defs}
+
+        for r in rec["records"]:
+            days = int(r["overdue_days"])
+            amt = r["amount"]
+            stage_name = "Стадия 5 (> 90 дн.)"
+            for name, lo, hi in stage_defs:
+                if lo <= days <= hi:
+                    stage_name = name
+                    break
+            penalty = (
+                round_money(amt * Decimal("0.001") * days)
+                if days >= 30
+                else Decimal("0.00")
+            )
+            if penalty > 0:
+                penalties.append(penalty)
+            stage_totals[stage_name] = round_money(stage_totals[stage_name] + amt)
+            items.append(
+                {
+                    "invoice": r["invoice"],
+                    "counterparty": r["counterparty"],
+                    "manager": r["manager"],
+                    "amount": amt,
+                    "overdue_days": days,
+                    "stage": stage_name,
+                    "estimated_penalty_rub": penalty,
+                }
+            )
+
+        return {
+            "found": len(items) > 0,
+            "reporting_date": self._reporting_date.isoformat(),
+            "min_overdue_days": min_overdue_days,
+            "count": len(items),
+            "total_overdue": rec["total"],
+            "overdue_expression": rec["expression"],
+            "total_estimated_penalty": sum_money(penalties),
+            "penalty_expression": build_sum_expression(penalties),
+            "by_stage": {k: v for k, v in stage_totals.items() if v > 0},
+            "items": items,
+            "record_ids": rec["record_ids"],
+            "file": "receivables.csv",
+        }

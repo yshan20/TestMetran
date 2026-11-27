@@ -61,5 +61,33 @@ def check() -> None:
     typer.echo(json.dumps(summary, ensure_ascii=False, indent=2))
 
 
+@app.command()
+def mcp_serve() -> None:
+    """Запустить read-only MCP-сервер (JSON-RPC 2.0 over stdio)."""
+    from fin_agent.mcp_server.server import main as run_mcp_server
+
+    run_mcp_server()
+
+
+@app.command()
+def mcp_check() -> None:
+    """Проверить реальный MCP handshake (initialize -> tools/list -> tools/call debt_snapshot)."""
+    from fin_agent.mcp_server.client import MCPStdioClient
+
+    client = MCPStdioClient()
+    tools = client.list_tools()
+    snapshot = client.call_tool("debt_snapshot", {})
+    typer.echo(
+        json.dumps(
+            {
+                "mcp_tools": [t["name"] for t in tools],
+                "debt_snapshot": snapshot,
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+    )
+
+
 if __name__ == "__main__":
     app()
