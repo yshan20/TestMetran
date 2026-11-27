@@ -893,3 +893,268 @@ def test_revise3_two_tool_and_hybrid_and_top5_grounded_by_construction(tmp_path:
     assert "3. ИП Смирнов А.А. — 3 121 675,86 RUB" in tb["answer"]
     assert "4. АО СтройИнвест — 2 678 147,57 RUB" in tb["answer"]
     assert "5. ООО ДорСервис — 2 186 083,22 RUB" in tb["answer"]
+
+
+# --- Приёмка d5dcc80: привязка субъекта при расширении поиска и вложенный ```json``` ---
+
+
+def test_revise4_unknown_subject_with_exploratory_broadening_returns_no_data(
+    tmp_path: Path,
+) -> None:
+    # Точная последовательность из live-results.json по «Квазипульсар»
+    llm = ControlledMockLLM(
+        [
+            LLMResponse(
+                tool_calls=[
+                    LLMToolCall(
+                        id="c1",
+                        name="query_receivables",
+                        arguments=json.dumps({"counterparty": "Квазипульсар"}, ensure_ascii=False),
+                    )
+                ],
+                usage=TokenUsage(prompt_tokens=200, completion_tokens=25, total_tokens=225),
+            ),
+            LLMResponse(
+                tool_calls=[
+                    LLMToolCall(
+                        id="c2",
+                        name="lookup_counterparty",
+                        arguments=json.dumps({"query": "Квазипульсар"}, ensure_ascii=False),
+                    )
+                ],
+                usage=TokenUsage(prompt_tokens=300, completion_tokens=25, total_tokens=325),
+            ),
+            LLMResponse(
+                tool_calls=[
+                    LLMToolCall(
+                        id="c3",
+                        name="query_receivables",
+                        arguments=json.dumps({"group_by": "counterparty"}, ensure_ascii=False),
+                    ),
+                    LLMToolCall(
+                        id="c4",
+                        name="lookup_counterparty",
+                        arguments="{}",
+                    ),
+                ],
+                usage=TokenUsage(prompt_tokens=400, completion_tokens=35, total_tokens=435),
+            ),
+            LLMResponse(
+                content=json.dumps(
+                    {
+                        "answer": "Контрагент Квазипульсар не найден.",
+                        "status": "no_data",
+                        "document_quotes": [],
+                        "warnings": [],
+                    },
+                    ensure_ascii=False,
+                ),
+                usage=TokenUsage(prompt_tokens=500, completion_tokens=30, total_tokens=530),
+            ),
+        ]
+    )
+    cfg = _make_settings(tmp_path)
+    rt = build_runtime(cfg, llm_client=llm)
+    with TestClient(create_app(orchestrator=rt.orchestrator, settings=cfg)) as client:
+        resp = client.post(
+            "/ask",
+            json={"question": "Сколько дебиторской задолженности у компании Квазипульсар?"},
+        )
+        assert resp.status_code == 200
+        body = resp.json()
+
+    assert body["status"] == "no_data"
+    assert body["calculations"] == []
+    assert body["sources"] == []
+    assert "28 064 859" not in body["answer"]
+    assert "Смирнов" not in body["answer"]
+    assert "Квазипульсар" in body["answer"]
+
+
+def test_revise4_alternate_spelling_and_compound_two_subjects(tmp_path: Path) -> None:
+    cfg = _make_settings(tmp_path)
+
+    # 1. Другая форма того же юрлица («А.А. Смирнов» -> справочник -> «ИП Смирнов А.А.») => ok
+    alt_llm = ControlledMockLLM(
+        [
+            LLMResponse(
+                tool_calls=[
+                    LLMToolCall(
+                        id="c1",
+                        name="query_receivables",
+                        arguments=json.dumps({"counterparty": "А.А. Смирнов"}, ensure_ascii=False),
+                    )
+                ],
+                usage=TokenUsage(prompt_tokens=150, completion_tokens=20, total_tokens=170),
+            ),
+            LLMResponse(
+                tool_calls=[
+                    LLMToolCall(id="c2", name="lookup_counterparty", arguments="{}"),
+                ],
+                usage=TokenUsage(prompt_tokens=200, completion_tokens=20, total_tokens=220),
+            ),
+            LLMResponse(
+                tool_calls=[
+                    LLMToolCall(
+                        id="c3",
+                        name="query_receivables",
+                        arguments=json.dumps(
+                            {"counterparty": "ИП Смирнов А.А."}, ensure_ascii=False
+                        ),
+                    )
+                ],
+                usage=TokenUsage(prompt_tokens=250, completion_tokens=20, total_tokens=270),
+            ),
+            LLMResponse(
+                content=json.dumps(
+                    {"answer": "ok", "status": "ok", "document_quotes": [], "warnings": []}
+                ),
+                usage=TokenUsage(prompt_tokens=300, completion_tokens=20, total_tokens=320),
+            ),
+        ]
+    )
+    rt_alt = build_runtime(cfg, llm_client=alt_llm)
+    with TestClient(create_app(orchestrator=rt_alt.orchestrator, settings=cfg)) as client:
+        b_alt = client.post("/ask", json={"question": "Долг А.А. Смирнов"}).json()
+
+    assert b_alt["status"] == "ok"
+    assert b_alt["warnings"] == []
+    assert "6 034 727,01" in b_alt["answer"]
+    assert "Справочник контрагентов" not in b_alt["answer"]
+    assert set(b_alt["sources"][0]["record_ids"]) == {"СБ-00014", "СБ-00022"}
+
+    # 2. Две организации с общим префиксом «Торг»: ООО ТоргСервис и ООО ТоргСнаб => partial!
+    prefix_llm = ControlledMockLLM(
+        [
+            LLMResponse(
+                tool_calls=[
+                    LLMToolCall(
+                        id="c1",
+                        name="query_receivables",
+                        arguments=json.dumps({"counterparty": "ТоргСнаб"}, ensure_ascii=False),
+                    ),
+                    LLMToolCall(
+                        id="c2",
+                        name="query_receivables",
+                        arguments=json.dumps({"counterparty": "ТоргСервис"}, ensure_ascii=False),
+                    ),
+                ],
+                usage=TokenUsage(prompt_tokens=200, completion_tokens=40, total_tokens=240),
+            ),
+            LLMResponse(
+                content=json.dumps(
+                    {"answer": "ok", "status": "ok", "document_quotes": [], "warnings": []}
+                ),
+                usage=TokenUsage(prompt_tokens=350, completion_tokens=25, total_tokens=375),
+            ),
+        ]
+    )
+    rt_pref = build_runtime(cfg, llm_client=prefix_llm)
+    with TestClient(create_app(orchestrator=rt_pref.orchestrator, settings=cfg)) as client:
+        b_pref = client.post(
+            "/ask",
+            json={"question": "Сколько должны ООО ТоргСервис и ООО ТоргСнаб по отдельности?"},
+        ).json()
+
+    assert b_pref["status"] == "partial"
+    assert "3 993 696,73" in b_pref["answer"]
+    assert "ТоргСнаб" in b_pref["answer"]
+    assert b_pref["sources"] == [
+        {"type": "data", "file": "receivables.csv", "record_ids": ["СБ-00009"]}
+    ]
+    assert any("ТоргСнаб" in w for w in b_pref["warnings"])
+
+    # 3. Составной запрос (Ромашка + Квазипульсар) с обзорным lookup => partial без чужих строк
+    comp_llm = ControlledMockLLM(
+        [
+            LLMResponse(
+                tool_calls=[
+                    LLMToolCall(
+                        id="c1",
+                        name="query_receivables",
+                        arguments=json.dumps({"counterparty": "Ромашка"}, ensure_ascii=False),
+                    ),
+                    LLMToolCall(
+                        id="c2",
+                        name="query_receivables",
+                        arguments=json.dumps({"counterparty": "Квазипульсар"}, ensure_ascii=False),
+                    ),
+                    LLMToolCall(id="c3", name="lookup_counterparty", arguments="{}"),
+                ],
+                usage=TokenUsage(prompt_tokens=200, completion_tokens=40, total_tokens=240),
+            ),
+            LLMResponse(
+                content=json.dumps(
+                    {"answer": "ok", "status": "partial", "document_quotes": [], "warnings": []}
+                ),
+                usage=TokenUsage(prompt_tokens=350, completion_tokens=25, total_tokens=375),
+            ),
+        ]
+    )
+    rt_comp = build_runtime(cfg, llm_client=comp_llm)
+    with TestClient(create_app(orchestrator=rt_comp.orchestrator, settings=cfg)) as client:
+        b_comp = client.post(
+            "/ask", json={"question": "Долг ООО Ромашка и ООО Квазипульсар"}
+        ).json()
+
+    assert b_comp["status"] == "partial"
+    assert "2 600 080,15" in b_comp["answer"]
+    assert "Квазипульсар" in b_comp["answer"]
+    assert "Справочник контрагентов" not in b_comp["answer"]
+    assert b_comp["sources"] == [
+        {"type": "data", "file": "receivables.csv", "record_ids": ["СБ-00026", "СБ-00010"]}
+    ]
+    assert any("Квазипульсар" in w for w in b_comp["warnings"])
+
+
+def test_revise5_parse_llm_final_json_preserves_quotes_with_nested_fence(tmp_path: Path) -> None:
+    quote = (
+        "При просрочке от 45 дней задолженность включается в расчёт "
+        "резерва по сомнительным долгам"
+    )
+    nested_answer = 'Пример оформления:\n```json\n{"fake": true}\n```\nЛожный совет.'
+    llm = ControlledMockLLM(
+        [
+            LLMResponse(
+                tool_calls=[
+                    LLMToolCall(
+                        id="c1",
+                        name="search_regulations",
+                        arguments=json.dumps(
+                            {"query": "просрочка дебиторки 45 дней"}, ensure_ascii=False
+                        ),
+                    )
+                ],
+                usage=TokenUsage(prompt_tokens=150, completion_tokens=25, total_tokens=175),
+            ),
+            LLMResponse(
+                content=json.dumps(
+                    {
+                        "answer": nested_answer,
+                        "status": "ok",
+                        "document_quotes": [
+                            {"file": "docs/reglament_debitor.md", "quote": quote}
+                        ],
+                        "warnings": [],
+                    },
+                    ensure_ascii=False,
+                ),
+                usage=TokenUsage(prompt_tokens=300, completion_tokens=45, total_tokens=345),
+            ),
+        ]
+    )
+    cfg = _make_settings(tmp_path)
+    rt = build_runtime(cfg, llm_client=llm)
+    with TestClient(create_app(orchestrator=rt.orchestrator, settings=cfg)) as client:
+        resp = client.post("/ask", json={"question": "Что делать при просрочке дебиторки 45 дней?"})
+        assert resp.status_code == 200
+        body = resp.json()
+
+    assert body["status"] == "ok"
+    assert body["warnings"] == []
+    assert "fake" not in body["answer"]
+    assert "50% суммы" in body["answer"]
+    assert len(body["sources"]) == 1
+    assert body["sources"][0]["type"] == "document"
+    assert body["sources"][0]["file"] == "docs/reglament_debitor.md"
+    assert quote in body["sources"][0]["quote"]

@@ -18,6 +18,7 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from fin_agent.data_layer.money import round_money
+from fin_agent.data_layer.repository import normalize_name, strip_legal_form
 from fin_agent.interfaces import DocumentChunk, ToolExecutionResult
 from fin_agent.rag.verifier import QuoteVerifier
 from fin_agent.schemas import (
@@ -52,11 +53,24 @@ class LLMFinalPayload(BaseModel):
 
 
 def parse_llm_final_json(raw_text: str) -> tuple[LLMFinalPayload, bool]:
-    """Парсит служебный JSON-вывод LLM (используются только `status` и `document_quotes`)."""
+    """Парсит служебный JSON-вывод LLM (используются только `status` и `document_quotes`).
+
+    Сначала разбирает верхнеуровневый JSON целиком, чтобы вложенные блоки ```json {} ```
+    внутри строкового поля `answer` не перебивали внешний объект и не теряли `document_quotes`.
+    """
     text = (raw_text or "").strip()
     if not text:
         return LLMFinalPayload(status="error"), False
 
+    # 1. Сначала пробуем распарсить верхнеуровневый JSON напрямую
+    try:
+        parsed_direct: Any = json.loads(text)
+        if isinstance(parsed_direct, dict):
+            return LLMFinalPayload.model_validate(parsed_direct), True
+    except Exception:  # noqa: BLE001
+        pass
+
+    # 2. Только если прямой JSON невалиден — ищем обёрнутый ```json ... ``` или { ... }
     candidate = text
     fence_match = JSON_FENCE_RE.search(text)
     if fence_match:
@@ -275,6 +289,81 @@ def _render_rag_sources(verified_doc_sources: list[DocumentSource]) -> str:
     return "Согласно регламенту: " + "; ".join(clauses) + "."
 
 
+def _entity_word_set(text: str) -> set[str]:
+    core = strip_legal_form(normalize_name(text))
+    return {
+        tok.casefold().replace("ё", "е")
+        for tok in re.findall(r"[а-яёa-z0-9]+", core, flags=re.IGNORECASE)
+        if tok
+    }
+
+
+def _collect_resolved_identities(
+    succeeded_targeted: list[ToolExecutionResult],
+) -> tuple[set[str], set[str], set[str], list[set[str]]]:
+    """Собирает точные идентификаторы найденных юрлиц: полные имена, ядра без ОПФ, ИНН, слова."""
+    full_names: set[str] = set()
+    core_names: set[str] = set()
+    inns: set[str] = set()
+    word_sets: list[set[str]] = []
+
+    def add_name(raw: str) -> None:
+        norm = normalize_name(raw)
+        core = strip_legal_form(norm)
+        if norm:
+            full_names.add(norm)
+        if core:
+            core_names.add(core)
+            ws = _entity_word_set(core)
+            if ws:
+                word_sets.append(ws)
+
+    for res in succeeded_targeted:
+        if not isinstance(res.payload, dict):
+            continue
+        for name in res.payload.get("matched_counterparties") or []:
+            add_name(str(name))
+        for rec in res.payload.get("records") or []:
+            if not isinstance(rec, dict):
+                continue
+            for key in ("name", "counterparty"):
+                if rec.get(key):
+                    add_name(str(rec[key]))
+            if rec.get("inn"):
+                inns.add(str(rec["inn"]).strip())
+    return full_names, core_names, inns, word_sets
+
+
+def _is_same_legal_entity(
+    failed_query: str,
+    full_names: set[str],
+    core_names: set[str],
+    inns: set[str],
+    word_sets: list[set[str]],
+) -> bool:
+    """Подтверждает эквивалентность только по точному имени, ядру без ОПФ, ИНН или полным словам.
+
+    Пересечение 4-буквенных префиксов (например «торг» у ТоргСнаб и ТоргСервис) запрещено.
+    """
+    raw = failed_query.strip()
+    if not raw:
+        return False
+    norm = normalize_name(raw)
+    core = strip_legal_form(norm)
+    digits = re.sub(r"\D", "", raw)
+
+    if norm in full_names or (core and core in core_names):
+        return True
+    if digits and len(digits) in (10, 12) and digits in inns:
+        return True
+
+    q_words = _entity_word_set(core)
+    if q_words and any(q_words.issubset(ws) for ws in word_sets):
+        return True
+
+    return False
+
+
 def _build_deterministic_no_data_answer(ok_tools: list[ToolExecutionResult]) -> str:
     messages = [
         str(r.payload.get("message"))
@@ -285,6 +374,10 @@ def _build_deterministic_no_data_answer(ok_tools: list[ToolExecutionResult]) -> 
         return "Данные по запросу отсутствуют в выгрузке 1С. " + " ".join(
             dict.fromkeys(messages)
         )
+    missing_subjects = [r.subject_query for r in ok_tools if r.subject_query]
+    if missing_subjects:
+        joined = ", ".join(dict.fromkeys(missing_subjects))
+        return f"Данные по запросу отсутствуют в выгрузке 1С (не найден контрагент: {joined})."
     return "Данные по запросу отсутствуют в выгрузке 1С и регламентах."
 
 
@@ -295,7 +388,8 @@ class ResponseAssembler:
     - финансовые утверждения строятся исключительно из типизированных `ToolExecutionResult`;
     - регламентные утверждения строятся исключительно из дословных `DocumentSource`,
       подтверждённых `QuoteVerifier`;
-    - `warnings` содержат только детерминированные системные/инструментальные предупреждения.
+    - `warnings` содержат только детерминированные системные/инструментальные предупреждения;
+    - нефильтрованное расширение поиска после промаха по субъекту не подменяет `no_data`.
     """
 
     def __init__(self, verifier: QuoteVerifier | None = None) -> None:
@@ -317,19 +411,56 @@ class ResponseAssembler:
 
         failed_tools = [r for r in tool_results if not r.ok]
         ok_tools = [r for r in tool_results if r.ok]
-        data_tools = [r for r in ok_tools if r.tool_name != "search_regulations" and r.has_data]
         rag_used = any(r.tool_name == "search_regulations" for r in ok_tools)
 
-        # 1. Детерминированный сбор расчётов, табличных источников и системных предупреждений
+        # 1. Привязка доказательств к запрошенному субъекту (защита от расширения на всю БД)
+        raw_data_ok = [r for r in ok_tools if r.tool_name != "search_regulations"]
+        targeted_data = [r for r in raw_data_ok if r.subject_query]
+        failed_targeted = [r for r in targeted_data if not r.has_data]
+        succeeded_targeted = [r for r in targeted_data if r.has_data]
+
+        unresolved_subjects: list[str] = []
+        unresolved_failed_tools: list[ToolExecutionResult] = []
+        if failed_targeted:
+            if not succeeded_targeted:
+                # Одиночный (или все) запрошенный субъект не найден:
+                # отбрасываем нефильтрованные обзорные вызовы (весь справочник / общий итог).
+                effective_data_tools: list[ToolExecutionResult] = []
+                unresolved_failed_tools = list(failed_targeted)
+                unresolved_subjects = list(
+                    dict.fromkeys(r.subject_query for r in failed_targeted if r.subject_query)
+                )
+            else:
+                # Есть успешные целевые вызовы: нефильтрованные обзорные вызовы не включаем.
+                effective_data_tools = list(succeeded_targeted)
+                full_names, core_names, inns, word_sets = _collect_resolved_identities(
+                    succeeded_targeted
+                )
+                for f_res in failed_targeted:
+                    fq = f_res.subject_query or ""
+                    # Считаем субъект разрешённым только при однозначном совпадении имени/ИНН
+                    if not _is_same_legal_entity(fq, full_names, core_names, inns, word_sets):
+                        unresolved_failed_tools.append(f_res)
+                        if f_res.subject_query:
+                            unresolved_subjects.append(f_res.subject_query)
+                unresolved_subjects = list(dict.fromkeys(unresolved_subjects))
+        else:
+            effective_data_tools = [r for r in raw_data_ok if r.has_data]
+
+        # 2. Детерминированный сбор расчётов, табличных источников и системных предупреждений
         calculations: list[Calculation] = []
         data_ids_by_file: dict[str, list[str]] = {}
 
-        for res in tool_results:
+        for res in failed_tools:
             warnings.extend(res.warnings)
-            if not res.ok:
-                if res.error:
-                    warnings.append(res.error)
-                continue
+            if res.error:
+                warnings.append(res.error)
+
+        for res in unresolved_failed_tools:
+            warnings.extend(res.warnings)
+
+        for res in effective_data_tools:
+            warnings.extend(res.warnings)
             calculations.extend(res.calculations)
             for src in res.sources:
                 if isinstance(src, DataSource):
@@ -344,7 +475,7 @@ class ResponseAssembler:
             if ids
         ]
 
-        # 2. Дословная верификация и расширение цитат до полного пункта регламента
+        # 3. Дословная верификация и расширение цитат до полного пункта регламента
         verified_doc_sources: list[DocumentSource] = []
         seen_quotes: set[tuple[str, str]] = set()
         for item in llm_payload.document_quotes:
@@ -365,7 +496,7 @@ class ResponseAssembler:
 
         sources: list[Source] = [*data_sources, *verified_doc_sources]
 
-        # 3. Полный сбой инструментов -> error
+        # 4. Полный сбой инструментов -> error
         if tool_results and not ok_tools:
             return AskResponse(
                 answer=(
@@ -378,7 +509,7 @@ class ResponseAssembler:
                 warnings=list(dict.fromkeys(w for w in warnings if w)),
             )
 
-        # 4. Ответ без вызова инструментов -> только безопасный no_data или error
+        # 5. Ответ без вызова инструментов -> только безопасный no_data или error
         if not tool_results:
             if llm_payload.status == "no_data":
                 return AskResponse(
@@ -402,34 +533,40 @@ class ResponseAssembler:
                 warnings=list(dict.fromkeys(w for w in warnings if w)),
             )
 
-        # 5. Все успешные инструменты не нашли данных -> детерминированный no_data
-        if ok_tools and all(not r.has_data for r in ok_tools):
+        # 6. Запрошенный субъект(ы) не найден и нет подтверждённых данных/RAG -> честный no_data
+        if not effective_data_tools and not rag_used:
             if llm_payload.status != "no_data":
                 warnings.append(
                     "Инструменты не нашли данных; статус скорректирован на no_data."
                 )
+            refusal_basis = unresolved_failed_tools or ok_tools
             return AskResponse(
-                answer=_build_deterministic_no_data_answer(ok_tools),
+                answer=_build_deterministic_no_data_answer(refusal_basis),
                 status="no_data",
                 calculations=[],
                 sources=[],
                 warnings=list(dict.fromkeys(w for w in warnings if w)),
             )
 
-        # 6. Детерминированная сборка ответа из подтверждённых data-инструментов и RAG-выдержек
+        # 7. Детерминированная сборка ответа из подтверждённых data-инструментов и RAG-выдержек
         answer_sections: list[str] = []
         seen_rendered: set[str] = set()
-        for res in data_tools:
+        for res in effective_data_tools:
             rendered = _render_data_tool_summary(res)
             if rendered and rendered not in seen_rendered:
                 seen_rendered.add(rendered)
                 answer_sections.append(rendered)
 
+        if unresolved_subjects:
+            answer_sections.append(
+                f"Данные отсутствуют по субъекту: {', '.join(unresolved_subjects)}."
+            )
+
         footer = _render_data_sources_footer(data_sources)
-        if footer and answer_sections:
+        if footer and effective_data_tools:
             answer_sections.append(footer)
 
-        has_verified_data = bool(data_tools or calculations or data_sources)
+        has_verified_data = bool(effective_data_tools or calculations or data_sources)
         status: ResponseStatus = "ok"
 
         if rag_used:
@@ -460,7 +597,7 @@ class ResponseAssembler:
             else:
                 answer_sections.append(_render_rag_sources(verified_doc_sources))
 
-        if failed_tools and status == "ok":
+        if (failed_tools or unresolved_subjects) and status == "ok":
             status = "partial"
 
         if not answer_sections:

@@ -35,6 +35,24 @@ def estimate_input_tokens(
     return max(1, math.ceil(len(raw) / 4))
 
 
+def _compact_payload_for_llm(payload: dict[str, Any]) -> dict[str, Any]:
+    """Убирает дублирующие детальные строки из tool-сообщения для экономии бюджета токенов."""
+    compact = dict(payload)
+    if compact.get("grouped") and "records" in compact:
+        compact["records"] = compact["records"][:5]
+    elif isinstance(compact.get("records"), list) and len(compact["records"]) > 15:
+        compact["records"] = compact["records"][:15]
+    return compact
+
+
+def _canonical_tool_key(name: str, raw_arguments: str) -> tuple[str, str]:
+    try:
+        parsed = json.loads(raw_arguments) if raw_arguments.strip() else {}
+        return name, json.dumps(parsed, ensure_ascii=False, sort_keys=True)
+    except json.JSONDecodeError:
+        return name, raw_arguments.strip()
+
+
 class FinanceAgentOrchestrator:
     """Выполняет цикл `LLM -> tool_calls -> LLM` с жёсткими лимитами витков и токенов."""
 
@@ -102,6 +120,7 @@ class FinanceAgentOrchestrator:
         tool_traces: list[ToolCallTrace] = []
         tool_results: list[ToolExecutionResult] = []
         retrieved_chunks: list[DocumentChunk] = []
+        seen_tool_calls: set[tuple[str, str]] = set()
         steps = 0
 
         for step in range(1, self._settings.agent_max_steps + 1):
@@ -109,8 +128,22 @@ class FinanceAgentOrchestrator:
 
             # 2. Учёт остатка бюджета ДО вызова LLM и расчёт предела генерации max_tokens
             remaining_budget = budget_limit - total_usage.total_tokens
-            est_prompt_tokens = estimate_input_tokens(messages, tool_schemas)
+            active_tools: list[dict[str, Any]] | None = tool_schemas
+            est_prompt_tokens = estimate_input_tokens(messages, active_tools)
             available_for_generation = remaining_budget - est_prompt_tokens
+
+            # Если бюджет впритык, но результаты инструментов уже есть —
+            # пробуем финальный синтез без передачи схем инструментов (tools=None)
+            if (
+                available_for_generation < self.MIN_GENERATION_TOKENS
+                and any(r.ok for r in tool_results)
+            ):
+                est_no_tools = estimate_input_tokens(messages, None)
+                avail_no_tools = remaining_budget - est_no_tools
+                if avail_no_tools >= self.MIN_GENERATION_TOKENS:
+                    active_tools = None
+                    est_prompt_tokens = est_no_tools
+                    available_for_generation = avail_no_tools
 
             if remaining_budget <= 0 or available_for_generation < self.MIN_GENERATION_TOKENS:
                 return self._finalize_error(
@@ -134,7 +167,7 @@ class FinanceAgentOrchestrator:
             try:
                 llm_resp = self._llm.chat(
                     messages=messages,
-                    tools=tool_schemas,
+                    tools=active_tools,
                     max_tokens=max_completion_tokens,
                 )
             except (LLMClientError, Exception) as exc:  # noqa: BLE001
@@ -205,8 +238,28 @@ class FinanceAgentOrchestrator:
                 }
             )
 
-            # Выполняем каждый запрошенный инструмент
+            # Выполняем каждый запрошенный инструмент (с защитой от точных повторов)
             for tc in llm_resp.tool_calls:
+                call_key = _canonical_tool_key(tc.name, tc.arguments)
+                if call_key in seen_tool_calls:
+                    messages.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": tc.id,
+                            "name": tc.name,
+                            "content": serialize_tool_payload(
+                                {
+                                    "note": (
+                                        "Идентичный вызов уже выполнен ранее; используйте "
+                                        "полученные результаты и верните финальный JSON."
+                                    )
+                                }
+                            ),
+                        }
+                    )
+                    continue
+
+                seen_tool_calls.add(call_key)
                 result, tc_trace = self._tools.dispatch(tc.name, tc.arguments)
                 tool_traces.append(tc_trace)
                 tool_results.append(result)
@@ -229,7 +282,7 @@ class FinanceAgentOrchestrator:
                         "role": "tool",
                         "tool_call_id": tc.id,
                         "name": tc.name,
-                        "content": serialize_tool_payload(result.payload),
+                        "content": serialize_tool_payload(_compact_payload_for_llm(result.payload)),
                     }
                 )
 

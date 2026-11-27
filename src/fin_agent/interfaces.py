@@ -31,8 +31,9 @@ class RetrievedChunk:
 class ToolExecutionResult:
     """Унифицированный результат выполнения инструмента.
 
-    `payload` передаётся в LLM для формирования текстового ответа,
-    а `calculations` и `sources` детерминированно агрегируются оркестратором.
+    `payload` передаётся в LLM для формирования служебного ответа,
+    а `calculations`, `sources` и привязка `subject_query` детерминированно
+    обрабатываются оркестратором и `ResponseAssembler`.
     """
 
     tool_name: str
@@ -43,6 +44,7 @@ class ToolExecutionResult:
     sources: list[Source] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     error: str | None = None
+    subject_query: str | None = None
 
 
 class EmbedderProtocol(Protocol):

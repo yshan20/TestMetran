@@ -9,25 +9,19 @@ from fin_agent.tools.base import BaseTool
 
 
 class SearchRegulationsArgs(BaseModel):
-    query: str = Field(
-        ...,
-        min_length=2,
-        max_length=300,
-        description="Поисковый запрос по регламентам и учётной политике",
-    )
-    top_k: int = Field(default=4, ge=1, le=8, description="Количество возвращаемых фрагментов")
+    query: str = Field(..., min_length=2, max_length=300, description="Запрос по регламентам")
+    top_k: int = Field(default=3, ge=1, le=8, description="Число фрагментов")
 
 
 class SearchRegulationsTool(BaseTool):
     name = "search_regulations"
     description = (
-        "Поиск по внутренним регламентам финансовой службы (docs/reglament_debitor.md и "
-        "docs/uchet_politika.md): стадии работы с просроченной ДЗ, формирование резерва "
-        "по сомнительным долгам, НДС, метод начисления, KPI, сроки хранения документов."
+        "Поиск по регламентам (docs/reglament_debitor.md, docs/uchet_politika.md): "
+        "стадии просрочки, резерв по сомнительным долгам, НДС, KPI, документооборот."
     )
     args_schema = SearchRegulationsArgs
 
-    def __init__(self, store: VectorStoreProtocol, default_top_k: int = 4) -> None:
+    def __init__(self, store: VectorStoreProtocol, default_top_k: int = 3) -> None:
         self._store = store
         self._default_top_k = default_top_k
 

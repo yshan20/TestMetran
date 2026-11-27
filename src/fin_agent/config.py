@@ -41,7 +41,7 @@ class Settings(BaseSettings):
     embedding_model: str = Field(
         default="sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
     )
-    rag_top_k: int = Field(default=4, ge=1, le=20)
+    rag_top_k: int = Field(default=3, ge=1, le=20)
 
     # --- Данные и учёт ---
     data_dir: Path = Field(default=Path("data"))

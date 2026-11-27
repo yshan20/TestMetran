@@ -14,41 +14,22 @@ from fin_agent.tools.base import BaseTool
 
 
 class ReceivablesArgs(BaseModel):
-    counterparty: str | None = Field(
-        default=None,
-        description="Название (или часть названия / ИНН) покупателя, например 'Ромашка'",
-    )
-    status: Literal["current", "overdue"] | None = Field(
-        default=None,
-        description="Фильтр по статусу: 'overdue' (просроченная) или 'current' (текущая)",
-    )
-    min_overdue_days: int | None = Field(default=None, ge=0, description="Мин. дней просрочки")
-    max_overdue_days: int | None = Field(default=None, ge=0, description="Макс. дней просрочки")
-    manager: str | None = Field(default=None, description="Фильтр по фамилии менеджера")
-    region: str | None = Field(default=None, description="Фильтр по региону контрагента")
-    group_by: Literal["counterparty", "manager", "region", "status"] | None = Field(
-        default=None,
-        description="Группировка сумм (например, 'counterparty' для топ-N должников)",
-    )
-    top_n: int | None = Field(
-        default=None, ge=1, le=50, description="Сколько верхних групп вернуть при group_by"
-    )
-    limit: int = Field(
-        default=50,
-        ge=1,
-        le=100,
-        description=(
-            "Лимит строк детализации в records (не влияет на итоговые суммы и ранжирование)"
-        ),
-    )
+    counterparty: str | None = Field(default=None, description="Покупатель (имя или ИНН)")
+    status: Literal["current", "overdue"] | None = Field(default=None)
+    min_overdue_days: int | None = Field(default=None, ge=0)
+    max_overdue_days: int | None = Field(default=None, ge=0)
+    manager: str | None = Field(default=None, description="Менеджер")
+    region: str | None = Field(default=None, description="Регион")
+    group_by: Literal["counterparty", "manager", "region", "status"] | None = Field(default=None)
+    top_n: int | None = Field(default=None, ge=1, le=50)
+    limit: int = Field(default=50, ge=1, le=100, description="Лимит строк детализации")
 
 
 class QueryReceivablesTool(BaseTool):
     name = "query_receivables"
     description = (
-        "Авторитетный источник по дебиторской задолженности (receivables.csv) на 31.07.2026: "
-        "суммы ДЗ по контрагенту, просроченная/текущая ДЗ, дни просрочки, топ-N должников, "
-        "срезы по менеджеру и региону."
+        "Дебиторская задолженность покупателей (receivables.csv) на 31.07.2026: "
+        "суммы, просрочка, топ-N, срезы по контрагенту/менеджеру/региону."
     )
     args_schema = ReceivablesArgs
 
@@ -67,6 +48,7 @@ class QueryReceivablesTool(BaseTool):
             top_n=args.top_n,
             limit=args.limit,
         )
+        subj = (args.counterparty or "").strip() or None
         if not res["found"]:
             return ToolExecutionResult(
                 tool_name=self.name,
@@ -74,6 +56,7 @@ class QueryReceivablesTool(BaseTool):
                 has_data=False,
                 payload=res,
                 warnings=[res["message"]],
+                subject_query=subj,
             )
 
         calcs: list[Calculation] = []
@@ -116,6 +99,7 @@ class QueryReceivablesTool(BaseTool):
             payload=res,
             calculations=calcs,
             sources=sources,
+            subject_query=subj,
         )
 
 
@@ -123,38 +107,22 @@ class QueryReceivablesTool(BaseTool):
 
 
 class PayablesArgs(BaseModel):
-    counterparty: str | None = Field(default=None, description="Название или ИНН поставщика")
-    status: Literal["pending", "overdue", "paid"] | None = Field(
-        default=None,
-        description="Статус счёта: 'pending', 'overdue' (или 'paid' для оплаченных)",
-    )
-    due_from: str | None = Field(
-        default=None, description="Начало срока оплаты (YYYY-MM-DD), включительно"
-    )
-    due_to: str | None = Field(
-        default=None, description="Конец срока оплаты (YYYY-MM-DD), включительно"
-    )
-    date_from: str | None = Field(default=None, description="Дата выставления с (YYYY-MM-DD)")
-    date_to: str | None = Field(default=None, description="Дата выставления по (YYYY-MM-DD)")
+    counterparty: str | None = Field(default=None, description="Поставщик (имя или ИНН)")
+    status: Literal["pending", "overdue", "paid"] | None = Field(default=None)
+    due_from: str | None = Field(default=None, description="Срок оплаты с YYYY-MM-DD")
+    due_to: str | None = Field(default=None, description="Срок оплаты по YYYY-MM-DD")
+    date_from: str | None = Field(default=None, description="Дата счёта с YYYY-MM-DD")
+    date_to: str | None = Field(default=None, description="Дата счёта по YYYY-MM-DD")
     group_by: Literal["counterparty", "status"] | None = Field(default=None)
     top_n: int | None = Field(default=None, ge=1, le=50)
-    limit: int = Field(
-        default=50,
-        ge=1,
-        le=100,
-        description=(
-            "Лимит строк детализации в records (не влияет на итоговые суммы и ранжирование)"
-        ),
-    )
+    limit: int = Field(default=50, ge=1, le=100, description="Лимит строк детализации")
 
 
 class QueryPayablesTool(BaseTool):
     name = "query_payables"
     description = (
-        "Задолженность перед поставщиками (invoices_received.csv) с вычисленным сроком оплаты "
-        "due_date = date + term_days и остатком к оплате. Используйте для вопросов о долгах "
-        "поставщикам, счетах со сроком оплаты в конкретном месяце (например, август 2026) "
-        "и просроченной кредиторке."
+        "Кредиторская задолженность поставщикам (invoices_received.csv) с вычисленным due_date "
+        "и остатком к оплате."
     )
     args_schema = PayablesArgs
 
@@ -173,6 +141,7 @@ class QueryPayablesTool(BaseTool):
             top_n=args.top_n,
             limit=args.limit,
         )
+        subj = (args.counterparty or "").strip() or None
         if not res["found"]:
             return ToolExecutionResult(
                 tool_name=self.name,
@@ -180,6 +149,7 @@ class QueryPayablesTool(BaseTool):
                 has_data=False,
                 payload=res,
                 warnings=[res["message"]],
+                subject_query=subj,
             )
 
         calcs: list[Calculation] = []
@@ -222,41 +192,30 @@ class QueryPayablesTool(BaseTool):
             payload=res,
             calculations=calcs,
             sources=sources,
+            subject_query=subj,
         )
 
 
-# --- 3. Обороты и первичка за период (invoices_issued / invoices_received / payments) ---
+# --- 3. Обороты и первичка за период ---
 
 
 class TurnoversArgs(BaseModel):
     flow: Literal["62_dt_issued", "62_ct_payments", "60_ct_received", "60_dt_payments"] = Field(
         ...,
-        description=(
-            "Направление оборота: "
-            "'62_dt_issued' (выставлено покупателям, Дт 62), "
-            "'62_ct_payments' (поступило оплат от покупателей, Кт 62), "
-            "'60_ct_received' (получено счетов от поставщиков, Кт 60), "
-            "'60_dt_payments' (оплачено поставщикам, Дт 60)."
-        ),
+        description="62_dt_issued, 62_ct_payments, 60_ct_received или 60_dt_payments",
     )
-    date_from: str | None = Field(default=None, description="Начало периода (YYYY-MM-DD)")
-    date_to: str | None = Field(default=None, description="Конец периода (YYYY-MM-DD)")
-    counterparty: str | None = Field(default=None, description="Фильтр по контрагенту")
+    date_from: str | None = Field(default=None, description="YYYY-MM-DD")
+    date_to: str | None = Field(default=None, description="YYYY-MM-DD")
+    counterparty: str | None = Field(default=None)
     status: Literal["paid", "pending", "overdue"] | None = Field(default=None)
-    limit: int = Field(
-        default=50,
-        ge=1,
-        le=100,
-        description="Лимит строк детализации в records (не влияет на итоговую сумму оборота)",
-    )
+    limit: int = Field(default=50, ge=1, le=100)
 
 
 class QueryTurnoversTool(BaseTool):
     name = "query_turnovers"
     description = (
-        "Расчёт оборотов за конкретный период (месяц, квартал Q1/Q2 2026 и т.д.) по первичным "
-        "документам: выставленные счета покупателям (Дт 62), оплаты от покупателей (Кт 62), "
-        "счета от поставщиков (Кт 60), оплаты поставщикам (Дт 60)."
+        "Обороты за период (месяц/квартал Q1/Q2 2026) по первичке: "
+        "62_dt_issued, 62_ct_payments, 60_ct_received, 60_dt_payments."
     )
     args_schema = TurnoversArgs
 
@@ -272,6 +231,7 @@ class QueryTurnoversTool(BaseTool):
             status=args.status,
             limit=args.limit,
         )
+        subj = (args.counterparty or "").strip() or None
         if not res["found"]:
             return ToolExecutionResult(
                 tool_name=self.name,
@@ -279,6 +239,7 @@ class QueryTurnoversTool(BaseTool):
                 has_data=False,
                 payload=res,
                 warnings=[res.get("message", "Данные не найдены.")],
+                subject_query=subj,
             )
 
         calcs = [
@@ -304,6 +265,7 @@ class QueryTurnoversTool(BaseTool):
             payload=res,
             calculations=calcs,
             sources=sources,
+            subject_query=subj,
         )
 
 
@@ -311,20 +273,13 @@ class QueryTurnoversTool(BaseTool):
 
 
 class AccountBalancesArgs(BaseModel):
-    account: str | None = Field(
-        default=None,
-        description=(
-            "Номер счёта или субсчёта (например '51', '62', '62.01', '60.01', '50', '68.02')"
-        ),
-    )
+    account: str | None = Field(default=None, description="Счёт: 51, 50, 60.01, 62.01, 68.02 и др.")
 
 
 class GetAccountBalancesTool(BaseTool):
     name = "get_account_balances"
     description = (
-        "Возвращает оборотно-сальдовую ведомость (account_balances.csv) по счетам 51, 50, "
-        "60.01, 62.01, 68.02, 90.01.1, 91.02. ВНИМАНИЕ: ОСВ агрегирована за весь период "
-        "01.01.2026–31.07.2026 без разбивки по месяцам/кварталам."
+        "ОСВ (account_balances.csv) за весь период 01.01–31.07.2026 без разбивки по месяцам."
     )
     args_schema = AccountBalancesArgs
 
@@ -351,7 +306,7 @@ class GetAccountBalancesTool(BaseTool):
 
 
 class CounterpartyArgs(BaseModel):
-    query: str | None = Field(default=None, description="Название, часть названия или ИНН")
+    query: str | None = Field(default=None, description="Имя или ИНН")
     cp_type: Literal["buyer", "supplier", "both"] | None = Field(default=None)
     region: str | None = Field(default=None)
     manager: str | None = Field(default=None)
@@ -360,10 +315,7 @@ class CounterpartyArgs(BaseModel):
 
 class LookupCounterpartyTool(BaseTool):
     name = "lookup_counterparty"
-    description = (
-        "Поиск контрагентов в справочнике (counterparties.csv): ИНН, тип (buyer/supplier/both), "
-        "регион, ответственный менеджер, а также сводные суммы ДЗ и КЗ по контрагенту."
-    )
+    description = "Справочник контрагентов (counterparties.csv): ИНН, тип, регион, менеджер, ДЗ/КЗ."
     args_schema = CounterpartyArgs
 
     def __init__(self, repo: FinanceRepositoryProtocol) -> None:
@@ -377,6 +329,7 @@ class LookupCounterpartyTool(BaseTool):
             manager=args.manager,
             limit=args.limit,
         )
+        subj = args.query.strip() if args.query and args.query.strip() else None
         sources = (
             [DataSource(file=res["file"], record_ids=list(res["record_ids"]))]
             if res["record_ids"]
@@ -388,6 +341,7 @@ class LookupCounterpartyTool(BaseTool):
             has_data=res["found"],
             payload=res,
             sources=sources,
+            subject_query=subj,
         )
 
 
@@ -401,9 +355,8 @@ class ReserveArgs(BaseModel):
 class CalculateReserveAndKPIsTool(BaseTool):
     name = "calculate_reserve_and_kpis"
     description = (
-        "Рассчитывает кодом оценочный резерв по сомнительным долгам на 31.07.2026 по ставкам "
-        "п. 4.3 Учётной политики (45–90 дней -> 50%, >90 дней -> 100%) с явным допущением об "
-        "отсутствии данных по обеспечению (п. 4.2 УП), а также KPI дебиторки."
+        "Оценочный расчёт резерва по сомнительным долгам на 31.07.2026 (45–90д 50%, >90д 100%, "
+        "без данных об обеспечении п. 4.2 УП) и KPI дебиторки."
     )
     args_schema = ReserveArgs
 
