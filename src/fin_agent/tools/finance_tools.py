@@ -1,0 +1,475 @@
+"""Типизированные расчётные инструменты поверх read-only `FinanceRepositoryProtocol`."""
+
+from __future__ import annotations
+
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+from fin_agent.interfaces import FinanceRepositoryProtocol, ToolExecutionResult
+from fin_agent.schemas import Calculation, DataSource
+from fin_agent.tools.base import BaseTool
+
+# --- 1. Дебиторская задолженность (receivables.csv) ---
+
+
+class ReceivablesArgs(BaseModel):
+    counterparty: str | None = Field(
+        default=None,
+        description="Название (или часть названия / ИНН) покупателя, например 'Ромашка'",
+    )
+    status: Literal["current", "overdue"] | None = Field(
+        default=None,
+        description="Фильтр по статусу: 'overdue' (просроченная) или 'current' (текущая)",
+    )
+    min_overdue_days: int | None = Field(default=None, ge=0, description="Мин. дней просрочки")
+    max_overdue_days: int | None = Field(default=None, ge=0, description="Макс. дней просрочки")
+    manager: str | None = Field(default=None, description="Фильтр по фамилии менеджера")
+    region: str | None = Field(default=None, description="Фильтр по региону контрагента")
+    group_by: Literal["counterparty", "manager", "region", "status"] | None = Field(
+        default=None,
+        description="Группировка сумм (например, 'counterparty' для топ-N должников)",
+    )
+    top_n: int | None = Field(
+        default=None, ge=1, le=50, description="Сколько верхних групп вернуть при group_by"
+    )
+    limit: int = Field(
+        default=50,
+        ge=1,
+        le=100,
+        description=(
+            "Лимит строк детализации в records (не влияет на итоговые суммы и ранжирование)"
+        ),
+    )
+
+
+class QueryReceivablesTool(BaseTool):
+    name = "query_receivables"
+    description = (
+        "Авторитетный источник по дебиторской задолженности (receivables.csv) на 31.07.2026: "
+        "суммы ДЗ по контрагенту, просроченная/текущая ДЗ, дни просрочки, топ-N должников, "
+        "срезы по менеджеру и региону."
+    )
+    args_schema = ReceivablesArgs
+
+    def __init__(self, repo: FinanceRepositoryProtocol) -> None:
+        self._repo = repo
+
+    def execute(self, args: ReceivablesArgs) -> ToolExecutionResult:
+        res = self._repo.query_receivables(
+            counterparty=args.counterparty,
+            status=args.status,
+            min_overdue_days=args.min_overdue_days,
+            max_overdue_days=args.max_overdue_days,
+            manager=args.manager,
+            region=args.region,
+            group_by=args.group_by,
+            top_n=args.top_n,
+            limit=args.limit,
+        )
+        if not res["found"]:
+            return ToolExecutionResult(
+                tool_name=self.name,
+                ok=True,
+                has_data=False,
+                payload=res,
+                warnings=[res["message"]],
+            )
+
+        calcs: list[Calculation] = []
+        if res["grouped"] is not None:
+            label_key = args.group_by or "group"
+            for grp in res["grouped"]:
+                calcs.append(
+                    Calculation(
+                        operation="group_sum",
+                        expression=grp["expression"],
+                        result=grp["total"],
+                        currency="RUB",
+                        description=f"ДЗ ({grp[label_key]})",
+                        source_file=res["file"],
+                        record_ids=list(grp["record_ids"]),
+                    )
+                )
+        else:
+            calcs.append(
+                Calculation(
+                    operation="sum",
+                    expression=res["expression"],
+                    result=res["total"],
+                    currency="RUB",
+                    description="Сумма дебиторской задолженности",
+                    source_file=res["file"],
+                    record_ids=list(res["record_ids"]),
+                )
+            )
+
+        sources = (
+            [DataSource(file=res["file"], record_ids=list(res["record_ids"]))]
+            if res["record_ids"]
+            else []
+        )
+        return ToolExecutionResult(
+            tool_name=self.name,
+            ok=True,
+            has_data=res["count"] > 0 or bool(res["matched_counterparties"]),
+            payload=res,
+            calculations=calcs,
+            sources=sources,
+        )
+
+
+# --- 2. Кредиторская задолженность / счета поставщиков (invoices_received.csv) ---
+
+
+class PayablesArgs(BaseModel):
+    counterparty: str | None = Field(default=None, description="Название или ИНН поставщика")
+    status: Literal["pending", "overdue", "paid"] | None = Field(
+        default=None,
+        description="Статус счёта: 'pending', 'overdue' (или 'paid' для оплаченных)",
+    )
+    due_from: str | None = Field(
+        default=None, description="Начало срока оплаты (YYYY-MM-DD), включительно"
+    )
+    due_to: str | None = Field(
+        default=None, description="Конец срока оплаты (YYYY-MM-DD), включительно"
+    )
+    date_from: str | None = Field(default=None, description="Дата выставления с (YYYY-MM-DD)")
+    date_to: str | None = Field(default=None, description="Дата выставления по (YYYY-MM-DD)")
+    group_by: Literal["counterparty", "status"] | None = Field(default=None)
+    top_n: int | None = Field(default=None, ge=1, le=50)
+    limit: int = Field(
+        default=50,
+        ge=1,
+        le=100,
+        description=(
+            "Лимит строк детализации в records (не влияет на итоговые суммы и ранжирование)"
+        ),
+    )
+
+
+class QueryPayablesTool(BaseTool):
+    name = "query_payables"
+    description = (
+        "Задолженность перед поставщиками (invoices_received.csv) с вычисленным сроком оплаты "
+        "due_date = date + term_days и остатком к оплате. Используйте для вопросов о долгах "
+        "поставщикам, счетах со сроком оплаты в конкретном месяце (например, август 2026) "
+        "и просроченной кредиторке."
+    )
+    args_schema = PayablesArgs
+
+    def __init__(self, repo: FinanceRepositoryProtocol) -> None:
+        self._repo = repo
+
+    def execute(self, args: PayablesArgs) -> ToolExecutionResult:
+        res = self._repo.query_payables(
+            counterparty=args.counterparty,
+            status=args.status,
+            due_from=args.due_from,
+            due_to=args.due_to,
+            date_from=args.date_from,
+            date_to=args.date_to,
+            group_by=args.group_by,
+            top_n=args.top_n,
+            limit=args.limit,
+        )
+        if not res["found"]:
+            return ToolExecutionResult(
+                tool_name=self.name,
+                ok=True,
+                has_data=False,
+                payload=res,
+                warnings=[res["message"]],
+            )
+
+        calcs: list[Calculation] = []
+        if res["grouped"] is not None:
+            label_key = args.group_by or "group"
+            for grp in res["grouped"]:
+                calcs.append(
+                    Calculation(
+                        operation="group_sum",
+                        expression=grp["expression"],
+                        result=grp["total"],
+                        currency="RUB",
+                        description=f"КЗ поставщику ({grp[label_key]})",
+                        source_file=res["file"],
+                        record_ids=list(grp["record_ids"]),
+                    )
+                )
+        else:
+            calcs.append(
+                Calculation(
+                    operation="sum",
+                    expression=res["expression"],
+                    result=res["total"],
+                    currency="RUB",
+                    description="Сумма задолженности поставщикам",
+                    source_file=res["file"],
+                    record_ids=list(res["record_ids"]),
+                )
+            )
+
+        sources = (
+            [DataSource(file=res["file"], record_ids=list(res["record_ids"]))]
+            if res["record_ids"]
+            else []
+        )
+        return ToolExecutionResult(
+            tool_name=self.name,
+            ok=True,
+            has_data=res["count"] > 0 or bool(res["matched_counterparties"]),
+            payload=res,
+            calculations=calcs,
+            sources=sources,
+        )
+
+
+# --- 3. Обороты и первичка за период (invoices_issued / invoices_received / payments) ---
+
+
+class TurnoversArgs(BaseModel):
+    flow: Literal["62_dt_issued", "62_ct_payments", "60_ct_received", "60_dt_payments"] = Field(
+        ...,
+        description=(
+            "Направление оборота: "
+            "'62_dt_issued' (выставлено покупателям, Дт 62), "
+            "'62_ct_payments' (поступило оплат от покупателей, Кт 62), "
+            "'60_ct_received' (получено счетов от поставщиков, Кт 60), "
+            "'60_dt_payments' (оплачено поставщикам, Дт 60)."
+        ),
+    )
+    date_from: str | None = Field(default=None, description="Начало периода (YYYY-MM-DD)")
+    date_to: str | None = Field(default=None, description="Конец периода (YYYY-MM-DD)")
+    counterparty: str | None = Field(default=None, description="Фильтр по контрагенту")
+    status: Literal["paid", "pending", "overdue"] | None = Field(default=None)
+    limit: int = Field(
+        default=50,
+        ge=1,
+        le=100,
+        description="Лимит строк детализации в records (не влияет на итоговую сумму оборота)",
+    )
+
+
+class QueryTurnoversTool(BaseTool):
+    name = "query_turnovers"
+    description = (
+        "Расчёт оборотов за конкретный период (месяц, квартал Q1/Q2 2026 и т.д.) по первичным "
+        "документам: выставленные счета покупателям (Дт 62), оплаты от покупателей (Кт 62), "
+        "счета от поставщиков (Кт 60), оплаты поставщикам (Дт 60)."
+    )
+    args_schema = TurnoversArgs
+
+    def __init__(self, repo: FinanceRepositoryProtocol) -> None:
+        self._repo = repo
+
+    def execute(self, args: TurnoversArgs) -> ToolExecutionResult:
+        res = self._repo.query_turnovers(
+            flow=args.flow,
+            date_from=args.date_from,
+            date_to=args.date_to,
+            counterparty=args.counterparty,
+            status=args.status,
+            limit=args.limit,
+        )
+        if not res["found"]:
+            return ToolExecutionResult(
+                tool_name=self.name,
+                ok=True,
+                has_data=False,
+                payload=res,
+                warnings=[res.get("message", "Данные не найдены.")],
+            )
+
+        calcs = [
+            Calculation(
+                operation="sum",
+                expression=res["expression"],
+                result=res["total"],
+                currency="RUB",
+                description=f"Оборот ({args.flow})",
+                source_file=res["file"],
+                record_ids=list(res["record_ids"]),
+            )
+        ]
+        sources = (
+            [DataSource(file=res["file"], record_ids=list(res["record_ids"]))]
+            if res["record_ids"]
+            else []
+        )
+        return ToolExecutionResult(
+            tool_name=self.name,
+            ok=True,
+            has_data=res["count"] > 0,
+            payload=res,
+            calculations=calcs,
+            sources=sources,
+        )
+
+
+# --- 4. ОСВ по счетам (account_balances.csv) ---
+
+
+class AccountBalancesArgs(BaseModel):
+    account: str | None = Field(
+        default=None,
+        description=(
+            "Номер счёта или субсчёта (например '51', '62', '62.01', '60.01', '50', '68.02')"
+        ),
+    )
+
+
+class GetAccountBalancesTool(BaseTool):
+    name = "get_account_balances"
+    description = (
+        "Возвращает оборотно-сальдовую ведомость (account_balances.csv) по счетам 51, 50, "
+        "60.01, 62.01, 68.02, 90.01.1, 91.02. ВНИМАНИЕ: ОСВ агрегирована за весь период "
+        "01.01.2026–31.07.2026 без разбивки по месяцам/кварталам."
+    )
+    args_schema = AccountBalancesArgs
+
+    def __init__(self, repo: FinanceRepositoryProtocol) -> None:
+        self._repo = repo
+
+    def execute(self, args: AccountBalancesArgs) -> ToolExecutionResult:
+        res = self._repo.get_account_balances(account=args.account)
+        sources = (
+            [DataSource(file=res["file"], record_ids=list(res["record_ids"]))]
+            if res["record_ids"]
+            else []
+        )
+        return ToolExecutionResult(
+            tool_name=self.name,
+            ok=True,
+            has_data=res["found"],
+            payload=res,
+            sources=sources,
+        )
+
+
+# --- 5. Справочник контрагентов (counterparties.csv) ---
+
+
+class CounterpartyArgs(BaseModel):
+    query: str | None = Field(default=None, description="Название, часть названия или ИНН")
+    cp_type: Literal["buyer", "supplier", "both"] | None = Field(default=None)
+    region: str | None = Field(default=None)
+    manager: str | None = Field(default=None)
+    limit: int = Field(default=50, ge=1, le=100)
+
+
+class LookupCounterpartyTool(BaseTool):
+    name = "lookup_counterparty"
+    description = (
+        "Поиск контрагентов в справочнике (counterparties.csv): ИНН, тип (buyer/supplier/both), "
+        "регион, ответственный менеджер, а также сводные суммы ДЗ и КЗ по контрагенту."
+    )
+    args_schema = CounterpartyArgs
+
+    def __init__(self, repo: FinanceRepositoryProtocol) -> None:
+        self._repo = repo
+
+    def execute(self, args: CounterpartyArgs) -> ToolExecutionResult:
+        res = self._repo.lookup_counterparty(
+            query=args.query,
+            cp_type=args.cp_type,
+            region=args.region,
+            manager=args.manager,
+            limit=args.limit,
+        )
+        sources = (
+            [DataSource(file=res["file"], record_ids=list(res["record_ids"]))]
+            if res["record_ids"]
+            else []
+        )
+        return ToolExecutionResult(
+            tool_name=self.name,
+            ok=True,
+            has_data=res["found"],
+            payload=res,
+            sources=sources,
+        )
+
+
+# --- 6. Оценочный расчёт резерва по сомнительным долгам и KPI дебиторки ---
+
+
+class ReserveArgs(BaseModel):
+    pass
+
+
+class CalculateReserveAndKPIsTool(BaseTool):
+    name = "calculate_reserve_and_kpis"
+    description = (
+        "Рассчитывает кодом оценочный резерв по сомнительным долгам на 31.07.2026 по ставкам "
+        "п. 4.3 Учётной политики (45–90 дней -> 50%, >90 дней -> 100%) с явным допущением об "
+        "отсутствии данных по обеспечению (п. 4.2 УП), а также KPI дебиторки."
+    )
+    args_schema = ReserveArgs
+
+    def __init__(self, repo: FinanceRepositoryProtocol) -> None:
+        self._repo = repo
+
+    def execute(self, args: ReserveArgs) -> ToolExecutionResult:
+        res = self._repo.calculate_reserve_and_kpis()
+        overdue_expr = (
+            f"{res['overdue_receivables']:.2f} / {res['total_receivables']:.2f} * 100"
+        )
+        over90_expr = (
+            f"{res['over_90_days_receivables']:.2f} / {res['total_receivables']:.2f} * 100"
+        )
+        calcs = [
+            Calculation(
+                operation="doubtful_debt_reserve",
+                expression=res["reserve_expression"],
+                result=res["total_reserve"],
+                currency="RUB",
+                description=(
+                    "Оценочный резерв по сомнительным долгам на 31.07.2026 "
+                    "(в допущении отсутствия обеспечения по п. 4.2 УП)"
+                ),
+                source_file=res["file"],
+                record_ids=list(res["reserve_record_ids"]),
+            ),
+            Calculation(
+                operation="ratio",
+                expression=overdue_expr,
+                result=res["overdue_share_pct"],
+                currency=None,
+                unit="%",
+                description="Доля просроченной ДЗ",
+                source_file=res["file"],
+                record_ids=list(res["all_record_ids"]),
+            ),
+            Calculation(
+                operation="ratio",
+                expression=over90_expr,
+                result=res["over_90_share_pct"],
+                currency=None,
+                unit="%",
+                description="Доля ДЗ с просрочкой более 90 дней",
+                source_file=res["file"],
+                record_ids=list(res["all_record_ids"]),
+            ),
+        ]
+        sources = [DataSource(file=res["file"], record_ids=list(res["all_record_ids"]))]
+        return ToolExecutionResult(
+            tool_name=self.name,
+            ok=True,
+            has_data=True,
+            payload=res,
+            calculations=calcs,
+            sources=sources,
+            warnings=[res["data_limitation"]],
+        )
+
+
+def build_finance_tools(repo: FinanceRepositoryProtocol) -> list[BaseTool]:
+    return [
+        QueryReceivablesTool(repo),
+        QueryPayablesTool(repo),
+        QueryTurnoversTool(repo),
+        GetAccountBalancesTool(repo),
+        LookupCounterpartyTool(repo),
+        CalculateReserveAndKPIsTool(repo),
+    ]
