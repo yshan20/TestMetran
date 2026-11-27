@@ -348,6 +348,43 @@ def _render_rag_sources(verified_doc_sources: list[DocumentSource]) -> str:
     return "Согласно регламенту: " + "; ".join(clauses) + "."
 
 
+def _has_reserve_regulation(verified_doc_sources: list[DocumentSource]) -> bool:
+    """Проверяет, затрагивают ли подтверждённые цитаты правила резерва по сомнительным долгам."""
+    markers = (
+        "резерв по сомнительным",
+        "сомнительным долгам",
+        "отчислений в резерв",
+        "от 45 до 90",
+        "от 45 дней",
+    )
+    for src in verified_doc_sources:
+        haystack = f"{src.section} {src.quote}".casefold()
+        if any(m in haystack for m in markers):
+            return True
+    return False
+
+
+def _render_scoped_reserve_summary(rs: dict[str, Any]) -> str:
+    total = _fmt_money(rs["total_reserve"])
+    items = rs.get("items") or []
+    if not items:
+        return (
+            "Оценочный резерв по сомнительным долгам по выборке ДЗ "
+            f"(ст. 266 НК РФ, п. 4.3 УП): {total} RUB "
+            "(просрочка менее 45 дней — резерв не формируется)."
+        )
+    parts = [
+        f"{it['invoice']} ({it['counterparty']}, просрочка {it['overdue_days']} дн., "
+        f"ставка {it['rate_pct']}%) → {_fmt_money(it['reserve'])} RUB"
+        for it in items[:5]
+    ]
+    return (
+        "Оценочный резерв по сомнительным долгам по выборке ДЗ "
+        f"(ст. 266 НК РФ, п. 4.3 УП): {total} RUB ({'; '.join(parts)}). "
+        "Допущение п. 4.2 УП: данные об обеспечении отсутствуют."
+    )
+
+
 def _entity_word_set(text: str) -> set[str]:
     core = strip_legal_form(normalize_name(text))
     return {
@@ -623,6 +660,49 @@ class ResponseAssembler:
             if rendered and rendered not in seen_rendered:
                 seen_rendered.add(rendered)
                 answer_sections.append(rendered)
+
+        # Композиционный расчёт резерва по сомнительным долгам по выборке ДЗ:
+        # если модель вызвала query_receivables + search_regulations по правилам резерва,
+        # но не вызывала специализированный calculate_reserve_and_kpis — считаем кодом
+        # в Decimal (ROUND_HALF_UP) независимо от имени контрагента или формулировки вопроса.
+        has_dedicated_reserve = any(
+            r.tool_name == "calculate_reserve_and_kpis"
+            or (
+                r.tool_name == "debt_snapshot"
+                and isinstance(r.payload, dict)
+                and r.payload.get("scope") == "company"
+            )
+            for r in effective_data_tools
+        )
+        if not has_dedicated_reserve and _has_reserve_regulation(verified_doc_sources):
+            for res in effective_data_tools:
+                if res.tool_name != "query_receivables" or not isinstance(res.payload, dict):
+                    continue
+                rs = res.payload.get("reserve_summary")
+                if not isinstance(rs, dict) or not res.payload.get("records"):
+                    continue
+                total_res = round_money(Decimal(str(rs["total_reserve"])))
+                rec_ids = list(rs.get("record_ids", []))
+                calculations.append(
+                    Calculation(
+                        operation="doubtful_debt_reserve",
+                        expression=str(rs.get("expression", f"{total_res:.2f}")),
+                        result=total_res,
+                        currency="RUB",
+                        description=(
+                            "Оценочный резерв по сомнительным долгам по выборке ДЗ "
+                            "(ст. 266 НК РФ, п. 4.3 УП, допущение п. 4.2 УП)"
+                        ),
+                        source_file="receivables.csv",
+                        record_ids=rec_ids,
+                    )
+                )
+                sec_text = _render_scoped_reserve_summary(rs)
+                if sec_text not in seen_rendered:
+                    seen_rendered.add(sec_text)
+                    answer_sections.append(sec_text)
+                if total_res > Decimal("0.00") and rs.get("data_limitation"):
+                    warnings.append(str(rs["data_limitation"]))
 
         if unresolved_subjects:
             answer_sections.append(

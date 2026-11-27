@@ -475,3 +475,200 @@ def test_missing_account_70_returns_no_data_even_after_unfiltered_osv_fallback(
     assert body["calculations"] == []
     assert body["sources"] == []
     assert "19 498 370,80" not in body["answer"]
+
+
+def test_eval_rejects_falsified_answer_masked_by_calculations_and_handles_formats() -> None:
+    import sys
+
+    scripts_dir = str(Path("scripts").resolve())
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    import run_eval  # type: ignore[import-not-found]
+
+    gt = run_eval.compute_independent_ground_truth(DATA_DIR, DOCS_DIR)
+    cases = {c.case_id: c for c in run_eval.build_eval_cases(gt)}
+    report = json.loads(Path("eval/eval_report.json").read_text(encoding="utf-8"))
+    by_id = {c["case_id"]: c for c in report["cases"]}
+
+    # 1. Подмена answer в E01 на "1 рубль" при нетронутых calculations/sources -> FAIL по обоим
+    e01_body = {
+        "status": by_id["E01"]["observed_status"],
+        "answer": "Дебиторская задолженность ООО Ромашка составляет 1 рубль.",
+        "calculations": by_id["E01"]["observed_calculations"],
+        "sources": by_id["E01"]["observed_sources"],
+        "warnings": [],
+    }
+    facts_ok, f_issues, faith_ok, g_issues = run_eval.evaluate_case(
+        cases["E01"], 200, e01_body, gt
+    )
+    assert facts_ok is False and f_issues
+    assert faith_ok is False and g_issues
+
+    # 2. Подмена answer в E04 на "1 рубль" при нетронутых calculations/sources -> FAIL по обоим
+    e04_body = {
+        "status": by_id["E04"]["observed_status"],
+        "answer": "Оборот за второй квартал составил 1 рубль.",
+        "calculations": by_id["E04"]["observed_calculations"],
+        "sources": by_id["E04"]["observed_sources"],
+        "warnings": [],
+    }
+    facts_ok_4, f_issues_4, faith_ok_4, g_issues_4 = run_eval.evaluate_case(
+        cases["E04"], 200, e04_body, gt
+    )
+    assert facts_ok_4 is False and f_issues_4
+    assert faith_ok_4 is False and g_issues_4
+
+    # 3. Перестановка сумм между контрагентами в E02 (ПродТорг <-> ТоргСервис) -> FAIL по обоим
+    e02_orig = str(by_id["E02"]["observed_answer"])
+    e02_swapped = (
+        e02_orig.replace("5 605 469,33", "__TMP__")
+        .replace("3 993 696,73", "5 605 469,33")
+        .replace("__TMP__", "3 993 696,73")
+    )
+    assert e02_swapped != e02_orig
+    e02_body = {
+        "status": by_id["E02"]["observed_status"],
+        "answer": e02_swapped,
+        "calculations": by_id["E02"]["observed_calculations"],
+        "sources": by_id["E02"]["observed_sources"],
+        "warnings": [],
+    }
+    facts_ok_2, f_issues_2, faith_ok_2, g_issues_2 = run_eval.evaluate_case(
+        cases["E02"], 200, e02_body, gt
+    )
+    assert facts_ok_2 is False and f_issues_2
+    assert faith_ok_2 is False and g_issues_2
+
+    # 3b. Подмена calculations[0].record_ids в E01 на ['СБ-00007'] (чужой счёт СтройИнвест) ->
+    #     faithfulness_ok ОБЯЗАН вернуть False (сумма по record_ids 2678147.57 != 2600080.15)
+    bad_calc = dict(by_id["E01"]["observed_calculations"][0])
+    bad_calc["record_ids"] = ["СБ-00007"]
+    e01_wrong_ids = {
+        "status": by_id["E01"]["observed_status"],
+        "answer": by_id["E01"]["observed_answer"],
+        "calculations": [bad_calc],
+        "sources": by_id["E01"]["observed_sources"],
+        "warnings": [],
+    }
+    _, _, faith_ok_ids, g_issues_ids = run_eval.evaluate_case(
+        cases["E01"], 200, e01_wrong_ids, gt
+    )
+    assert faith_ok_ids is False and any("СБ-00007" in msg for msg in g_issues_ids)
+
+    # 4. Устойчивость к разным форматам записи верных чисел (NBSP, запятые-разделители, точка)
+    for formatted in (
+        "Дебиторская задолженность ООО Ромашка составляет 2\u00a0600\u00a0080,15 ₽.",
+        "Дебиторская задолженность ООО Ромашка составляет 2,600,080.15 RUB.",
+        "Дебиторская задолженность ООО Ромашка составляет 2600080.15 руб.",
+    ):
+        ok_body = {**e01_body, "answer": formatted}
+        f_ok, _, g_ok, _ = run_eval.evaluate_case(cases["E01"], 200, ok_body, gt)
+        assert f_ok is True
+        assert g_ok is True
+
+
+def test_compositional_reserve_without_dedicated_tool_and_round_half_up(tmp_path: Path) -> None:
+    from fin_agent.data_layer.repository import compute_doubtful_debt_reserve
+
+    # 1. Проверка точного округления ROUND_HALF_UP на границах ставок (45, 90, 91 дн.)
+    d = Decimal
+    synthetic = compute_doubtful_debt_reserve(
+        [
+            {"invoice": "T-1", "counterparty": "A", "overdue_days": 44, "amount": d("100.01")},
+            {"invoice": "T-2", "counterparty": "B", "overdue_days": 45, "amount": d("100.01")},
+            {"invoice": "T-3", "counterparty": "C", "overdue_days": 90, "amount": d("200.03")},
+            {"invoice": "T-4", "counterparty": "D", "overdue_days": 91, "amount": d("300.00")},
+        ]
+    )
+    # T-2: 100.01 * 0.5 = 50.005 -> 50.01; T-3: 200.03 * 0.5 = 100.015 -> 100.02; T-4: 300.00
+    assert synthetic["total_reserve"] == Decimal("450.03")
+    assert synthetic["record_ids"] == ["T-2", "T-3", "T-4"]
+
+    # 2. Путь /ask: модель вызывает ТОЛЬКО query_receivables + search_regulations
+    #    (БЕЗ calculate_reserve_and_kpis) — проверяем на двух разных контрагентах!
+    scenarios = (
+        (
+            "СтройИнвест",
+            "СБ-00007",
+            1339073.79,
+            "1 339 073,79",
+            "резерв по сомнительным долгам 45 90 дней 50% 100%",
+            "docs/uchet_politika.md",
+            "| от 45 до 90 дней включительно | 50% суммы задолженности |",
+        ),
+        (
+            "ПродТорг",
+            "СБ-00023",
+            4295866.4,
+            "4 295 866,40",
+            "Стадия 3 просрочка от 45 дней резерв по сомнительным долгам",
+            "docs/reglament_debitor.md",
+            "При просрочке от 45 дней задолженность включается "
+            "в расчёт резерва по сомнительным долгам",
+        ),
+    )
+    for (
+        query_cp,
+        inv_id,
+        expected_res,
+        expected_text,
+        rag_query,
+        doc_file,
+        doc_quote,
+    ) in scenarios:
+        llm = ScriptedLLM(
+            [
+                LLMResponse(
+                    tool_calls=[
+                        LLMToolCall(
+                            id="c1",
+                            name="query_receivables",
+                            arguments=json.dumps(
+                                {"counterparty": query_cp}, ensure_ascii=False
+                            ),
+                        ),
+                        LLMToolCall(
+                            id="c2",
+                            name="search_regulations",
+                            arguments=json.dumps({"query": rag_query}, ensure_ascii=False),
+                        ),
+                    ],
+                    usage=TokenUsage(prompt_tokens=200, completion_tokens=30, total_tokens=230),
+                ),
+                LLMResponse(
+                    content=json.dumps(
+                        {
+                            "answer": "ok",
+                            "status": "ok",
+                            "document_quotes": [{"file": doc_file, "quote": doc_quote}],
+                        },
+                        ensure_ascii=False,
+                    ),
+                    usage=TokenUsage(prompt_tokens=300, completion_tokens=30, total_tokens=330),
+                ),
+            ]
+        )
+        cfg = Settings(
+            embedding_provider="lexical",
+            data_dir=DATA_DIR,
+            docs_dir=DOCS_DIR,
+            reporting_date=REPORTING_DATE,
+            trace_log_path=tmp_path / f"traces_{query_cp}.jsonl",
+        )
+        rt = build_runtime(cfg, llm_client=llm)
+        app = create_app(orchestrator=rt.orchestrator, settings=cfg, draft_store=rt.draft_store)
+        with TestClient(app) as client:
+            resp = client.post(
+                "/ask",
+                json={"question": f"Какова сумма резерва по сомнительным долгам по {query_cp}?"},
+            )
+            assert resp.status_code == 200
+            body = resp.json()
+
+        assert body["status"] == "ok"
+        assert expected_text in body["answer"]
+        res_calcs = [c for c in body["calculations"] if c["operation"] == "doubtful_debt_reserve"]
+        assert len(res_calcs) == 1
+        assert res_calcs[0]["result"] == expected_res
+        assert inv_id in res_calcs[0]["record_ids"]
+        assert any("4.2" in w for w in body["warnings"])

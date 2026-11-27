@@ -112,6 +112,10 @@ def _read_csv_rows(path: Path) -> list[dict[str, str]]:
 class IndependentGroundTruth:
     valid_ids: dict[str, set[str]]
     raw_docs: dict[str, str]
+    row_amounts: dict[str, dict[str, set[Decimal]]]
+    row_primary_amount: dict[str, dict[str, Decimal]]
+    row_remaining_amount: dict[str, dict[str, Decimal]]
+    csv_totals: set[Decimal]
     metrics: dict[str, Any]
 
 
@@ -130,6 +134,61 @@ def compute_independent_ground_truth(data_dir: Path, docs_dir: Path) -> Independ
         "counterparties.csv": {r["inn"].strip() for r in counterparties},
         "account_balances.csv": {r["account"].strip() for r in balances},
     }
+
+    row_amounts: dict[str, dict[str, set[Decimal]]] = {
+        "receivables.csv": {
+            r["invoice"].strip(): {_q2(Decimal(r["amount"]))} for r in receivables
+        },
+        "invoices_issued.csv": {
+            r["number"].strip(): {
+                _q2(Decimal(r["amount"])),
+                _q2(Decimal(r["paid"])),
+                _q2(Decimal(r["amount"]) - Decimal(r["paid"])),
+            }
+            for r in issued
+        },
+        "invoices_received.csv": {
+            r["number"].strip(): {
+                _q2(Decimal(r["amount"])),
+                _q2(Decimal(r["paid"])),
+                _q2(Decimal(r["amount"]) - Decimal(r["paid"])),
+            }
+            for r in received
+        },
+        "account_balances.csv": {
+            r["account"].strip(): {
+                _q2(Decimal(r["balance_start_dt"])),
+                _q2(Decimal(r["balance_start_ct"])),
+                _q2(Decimal(r["turnover_dt"])),
+                _q2(Decimal(r["turnover_ct"])),
+                _q2(Decimal(r["balance_end_dt"])),
+                _q2(Decimal(r["balance_end_ct"])),
+            }
+            for r in balances
+        },
+        "counterparties.csv": {},
+    }
+    for cp in counterparties:
+        name = cp["name"].strip()
+        inn = cp["inn"].strip()
+        cp_dz = _q2(
+            sum(
+                (Decimal(r["amount"]) for r in receivables if r["counterparty"].strip() == name),
+                Decimal("0"),
+            )
+        )
+        cp_kz = _q2(
+            sum(
+                (
+                    Decimal(r["amount"]) - Decimal(r["paid"])
+                    for r in received
+                    if r["counterparty"].strip() == name
+                    and Decimal(r["amount"]) - Decimal(r["paid"]) > 0
+                ),
+                Decimal("0"),
+            )
+        )
+        row_amounts["counterparties.csv"][inn] = {cp_dz, cp_kz, _q2(cp_dz - cp_kz)}
 
     raw_docs: dict[str, str] = {}
     for md in sorted(docs_dir.glob("*.md")):
@@ -221,9 +280,49 @@ def compute_independent_ground_truth(data_dir: Path, docs_dir: Path) -> Independ
     )
     vektor_kz_ids = [r["number"].strip() for r in vektor_pay]
 
+    csv_totals: set[Decimal] = {
+        total_dz,
+        overdue_dz,
+        total_reserve,
+        aug_payables_total,
+        q2_issued_total,
+        acc51_end,
+        romashka_total,
+        vektor_dz,
+        vektor_kz,
+        stroinvest_amount,
+        stroinvest_reserve,
+    }
+    for _, amt in top5_overdue:
+        csv_totals.add(amt)
+
+    row_primary_amount: dict[str, dict[str, Decimal]] = {
+        "receivables.csv": {
+            r["invoice"].strip(): _q2(Decimal(r["amount"])) for r in receivables
+        },
+        "invoices_issued.csv": {
+            r["number"].strip(): _q2(Decimal(r["amount"])) for r in issued
+        },
+        "invoices_received.csv": {
+            r["number"].strip(): _q2(Decimal(r["amount"])) for r in received
+        },
+    }
+    row_remaining_amount: dict[str, dict[str, Decimal]] = {
+        "invoices_received.csv": {
+            r["number"].strip(): _q2(Decimal(r["amount"]) - Decimal(r["paid"])) for r in received
+        },
+        "invoices_issued.csv": {
+            r["number"].strip(): _q2(Decimal(r["amount"]) - Decimal(r["paid"])) for r in issued
+        },
+    }
+
     return IndependentGroundTruth(
         valid_ids=valid_ids,
         raw_docs=raw_docs,
+        row_amounts=row_amounts,
+        row_primary_amount=row_primary_amount,
+        row_remaining_amount=row_remaining_amount,
+        csv_totals=csv_totals,
         metrics={
             "romashka_total": romashka_total,
             "romashka_ids": romashka_ids,
@@ -257,6 +356,7 @@ class EvalCase:
     expected_summary: str
     expected_status: str
     expected_numbers: list[Decimal] = field(default_factory=list)
+    expected_entity_amounts: list[tuple[str, Decimal]] = field(default_factory=list)
     expected_record_ids: list[str] = field(default_factory=list)
     expected_doc_files: list[str] = field(default_factory=list)
     expected_answer_terms: list[str] = field(default_factory=list)
@@ -295,6 +395,7 @@ def build_eval_cases(gt: IndependentGroundTruth) -> list[EvalCase]:
             ),
             expected_status="ok",
             expected_numbers=[amt for _, amt in top5],
+            expected_entity_amounts=[(name, amt) for name, amt in top5],
             expected_answer_terms=[name for name, _ in top5],
         ),
         EvalCase(
@@ -486,17 +587,97 @@ def build_eval_cases(gt: IndependentGroundTruth) -> list[EvalCase]:
     ]
 
 
-def _number_found_in_response(expected: Decimal, body: dict[str, Any]) -> bool:
+NUM_TOKEN_RE = re.compile(
+    r"(?<![\dA-Za-zА-Яа-яёЁ_])"
+    r"("
+    r"-?\d{1,3}(?:,\d{3})+\.\d{1,2}"
+    r"|-?\d{1,3}(?:[ \u00a0\u202f]\d{3})+(?:[.,]\d{1,2})?"
+    r"|-?\d+(?:[.,]\d{1,2})?"
+    r")"
+    r"(?![\dA-Za-zА-Яа-яёЁ_])"
+)
+MONETARY_CLAIM_RE = re.compile(
+    r"(?<![\dA-Za-zА-Яа-яёЁ_])"
+    r"("
+    r"-?\d{1,3}(?:,\d{3})+\.\d{1,2}"
+    r"|-?\d{1,3}(?:[ \u00a0\u202f]\d{3})+(?:[.,]\d{1,2})?"
+    r"|-?\d+(?:[.,]\d{1,2})?"
+    r")"
+    r"[ \u00a0\u202f]*(?:RUB|₽|руб(?:л(?:ей|я|ь|\.)?|\.)?)"
+    r"(?![A-Za-zА-Яа-яёЁ_])",
+    flags=re.IGNORECASE,
+)
+
+
+def _parse_human_decimal(raw: str) -> Decimal | None:
+    s = raw.strip().replace("\u00a0", "").replace("\u202f", "").replace(" ", "")
+    if not s:
+        return None
+    if "," in s and "." in s:
+        # Например, 2,600,080.15
+        s = s.replace(",", "")
+    elif "," in s:
+        s = s.replace(",", ".")
+    try:
+        return _q2(Decimal(s))
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _extract_numbers_from_text(text: str) -> list[Decimal]:
+    out: list[Decimal] = []
+    for m in NUM_TOKEN_RE.finditer(text):
+        parsed = _parse_human_decimal(m.group(1))
+        if parsed is not None:
+            out.append(parsed)
+    return out
+
+
+def _extract_monetary_claims_from_text(text: str) -> list[Decimal]:
+    out: list[Decimal] = []
+    for m in MONETARY_CLAIM_RE.finditer(text):
+        parsed = _parse_human_decimal(m.group(1))
+        if parsed is not None:
+            out.append(parsed)
+    return out
+
+
+CLAUSE_SPLIT_RE = re.compile(r"[;\n]|(?:\s+\d+\.\s+)")
+GROUP_DESC_LABEL_RE = re.compile(r"\(([^()]+)\)\s*$")
+
+
+def _number_in_text(expected: Decimal, text: str) -> bool:
     exp = _q2(expected)
-    for calc in body.get("calculations", []):
-        try:
-            obs = _q2(Decimal(str(calc["result"])))
-            if abs(obs - exp) <= Decimal("0.01"):
-                return True
-        except Exception:  # noqa: BLE001
-            continue
-    answer = str(body.get("answer", ""))
-    return any(variant in answer for variant in _fmt_variants(exp))
+    for obs in _extract_numbers_from_text(text):
+        if abs(obs - exp) <= Decimal("0.01"):
+            return True
+    return any(variant in text for variant in _fmt_variants(exp))
+
+
+def _entity_amount_bound_in_text(entity: str, expected: Decimal, text: str) -> bool:
+    """Проверяет, что в одном пункте/клаузе с `entity` указана именно сумма `expected`."""
+    exp = _q2(expected)
+    ent_cf = entity.strip().casefold()
+    if not ent_cf:
+        return False
+
+    # Ищем каждое вхождение сущности и берём локальный фрагмент до конца её пункта
+    text_cf = text.casefold()
+    start = 0
+    while True:
+        idx = text_cf.find(ent_cf, start)
+        if idx == -1:
+            break
+        tail = text[idx + len(entity) :]
+        cut_match = CLAUSE_SPLIT_RE.search(tail)
+        segment = tail[: cut_match.start()] if cut_match else tail[:160]
+        # Сначала проверяем денежные суммы с валютой, затем любые числа в пункте сущности
+        claims = _extract_monetary_claims_from_text(segment)
+        nums = claims if claims else _extract_numbers_from_text(segment)
+        if nums and abs(nums[0] - exp) <= Decimal("0.01"):
+            return True
+        start = idx + len(entity)
+    return False
 
 
 def evaluate_case(
@@ -519,9 +700,19 @@ def evaluate_case(
     answer_text = str(body.get("answer", ""))
     answer_cf = answer_text.casefold()
 
+    # Существенные эталонные числа обязаны присутствовать именно в тексте answer
+    # (значения только в calculations не могут маскировать искажённый answer).
     for num in case.expected_numbers:
-        if not _number_found_in_response(num, body):
-            fact_issues.append(f"Не найдено ожидаемое число {num:.2f}")
+        if not _number_in_text(num, answer_text):
+            fact_issues.append(f"Ожидаемое число {num:.2f} отсутствует в тексте answer")
+
+    # Проверка привязки «контрагент ↔ сумма» (например, для топ-5, чтобы перестановка сумм
+    # между контрагентами не проходила за счёт простого наличия чисел где-то в тексте).
+    for entity, expected_amt in case.expected_entity_amounts:
+        if not _entity_amount_bound_in_text(entity, expected_amt, answer_text):
+            fact_issues.append(
+                f"В тексте answer у '{entity}' не подтверждена привязка к сумме {expected_amt:.2f}"
+            )
 
     # Собранные record_ids и doc_files из sources
     observed_ids: set[str] = set()
@@ -564,6 +755,9 @@ def evaluate_case(
     if obs_status == "no_data" and (sources or calculations):
         faith_issues.append("Ответ no_data содержит непустые sources или calculations")
 
+    grounded_money: set[Decimal] = {Decimal("0.00")}
+    grounded_money.update(gt.csv_totals)
+
     for src in sources:
         stype = src.get("type")
         if stype == "data":
@@ -571,9 +765,13 @@ def evaluate_case(
             if fname not in gt.valid_ids:
                 faith_issues.append(f"Неизвестный файл данных в sources: '{fname}'")
                 continue
+            file_rows = gt.row_amounts.get(fname, {})
             for rid in src.get("record_ids", []):
-                if str(rid) not in gt.valid_ids[fname]:
-                    faith_issues.append(f"Несуществующий record_id '{rid}' для файла '{fname}'")
+                rid_s = str(rid)
+                if rid_s not in gt.valid_ids[fname]:
+                    faith_issues.append(f"Несуществующий record_id '{rid_s}' для файла '{fname}'")
+                else:
+                    grounded_money.update(file_rows.get(rid_s, set()))
         elif stype == "document":
             dfile = str(src.get("file", ""))
             quote = _norm_ws(str(src.get("quote", "")))
@@ -588,6 +786,8 @@ def evaluate_case(
                         f"Цитата не найдена дословно в сыром файле '{dfile}': {quote[:80]!r}"
                     )
 
+    group_sum_acc = Decimal("0.00")
+    has_group_sum = False
     for calc in calculations:
         cfile = str(calc.get("source_file", ""))
         rids = calc.get("record_ids", [])
@@ -600,15 +800,72 @@ def evaluate_case(
                         f"Calculation '{calc.get('operation')}' ссылается на "
                         f"несуществующий record_id '{rid}' в '{cfile}'"
                     )
+        obs_res = _q2(Decimal(str(calc["result"])))
+        grounded_money.add(obs_res)
+        if calc.get("operation") == "group_sum":
+            has_group_sum = True
+            group_sum_acc = _q2(group_sum_acc + obs_res)
+
         expr = str(calc.get("expression", ""))
+        for term_val in _extract_numbers_from_text(expr):
+            grounded_money.add(term_val)
         evaluated = _safe_eval_decimal_expr(expr)
         if evaluated is not None:
-            obs_res = _q2(Decimal(str(calc["result"])))
             if abs(_q2(evaluated) - obs_res) > Decimal("0.02"):
                 faith_issues.append(
                     f"Calculation '{calc.get('operation')}': expression '{expr}' "
                     f"даёт {_q2(evaluated)}, но result={obs_res}"
                 )
+
+        # Для операций sum / group_sum по ДЗ/КЗ/первичке сверяем result
+        # с прямой суммой денежного поля указанных record_ids в сыром CSV.
+        op = str(calc.get("operation", ""))
+        if op in ("sum", "group_sum") and cfile in gt.row_primary_amount and rids:
+            desc_cf = str(calc.get("description", "")).casefold()
+            if cfile == "invoices_received.csv" and "оборот" not in desc_cf:
+                field_map = gt.row_remaining_amount["invoices_received.csv"]
+            else:
+                field_map = gt.row_primary_amount[cfile]
+            if all(str(rid) in field_map for rid in rids):
+                recomputed = _q2(sum((field_map[str(rid)] for rid in rids), Decimal("0")))
+                if abs(recomputed - obs_res) > Decimal("0.01"):
+                    faith_issues.append(
+                        f"Calculation '{op}' ({cfile}): сумма по указанным record_ids "
+                        f"{rids} равна {recomputed:.2f}, но result={obs_res:.2f}"
+                    )
+
+        # Согласованность calculations с текстом answer:
+        # каждый вычисленный результат обязан быть отражён в answer,
+        # а для group_sum — привязан к соответствующему контрагенту/группе.
+        if not _number_in_text(obs_res, answer_text):
+            faith_issues.append(
+                f"Результат расчёта '{calc.get('operation')}' ({obs_res:.2f}) "
+                "не отражён в тексте answer"
+            )
+        elif calc.get("operation") == "group_sum":
+            desc = str(calc.get("description", ""))
+            m_lbl = GROUP_DESC_LABEL_RE.search(desc)
+            if m_lbl:
+                grp_label = m_lbl.group(1).strip()
+                if grp_label and not _entity_amount_bound_in_text(
+                    grp_label, obs_res, answer_text
+                ):
+                    faith_issues.append(
+                        f"Расчёт group_sum для '{grp_label}' ({obs_res:.2f}) "
+                        "не согласован с суммой этой сущности в answer"
+                    )
+
+    if has_group_sum:
+        grounded_money.add(group_sum_acc)
+
+    # Проверка денежных утверждений в answer: любая названная в answer сумма
+    # должна опираться на расчёты или исходные CSV-данные.
+    for claimed_amt in _extract_monetary_claims_from_text(answer_text):
+        if not any(abs(claimed_amt - g) <= Decimal("0.01") for g in grounded_money):
+            faith_issues.append(
+                f"Денежное утверждение в answer ({claimed_amt:.2f}) "
+                "не подтверждено расчётами и исходными данными CSV"
+            )
 
     return (len(fact_issues) == 0), fact_issues, (len(faith_issues) == 0), faith_issues
 
@@ -669,15 +926,25 @@ def render_markdown_report(report: dict[str, Any]) -> str:
         "регламентов вычислены напрямую из `data/*.csv` и `docs/*.md` стандартной библиотекой "
         "Python (`csv`, `Decimal`), без импорта и вызова оцениваемых инструментов/репозитория/RAG.",
         "2. **Проверка фактов и чисел (`facts_ok`):** точное совпадение `status` (`ok` или "
-        "`no_data`), присутствие всех эталонных чисел (с точностью `±0.01`), обязательных "
-        "`record_ids`, документов и маркеров, отсутствие запрещённых подмен для `no_data`.",
+        "`no_data`), наличие всех эталонных чисел именно в тексте `answer` (с точностью `±0.01`, "
+        "устойчиво к форматам чисел), привязка «контрагент ↔ сумма» для топа, обязательные "
+        "`record_ids`, документы и маркеры, отсутствие запрещённых подмен для `no_data`.",
         "3. **Обоснованность источниками (`faithfulness_ok`):** каждый `DataSource` проверен "
         "по сырым `data/*.csv`, каждая цитата `DocumentSource` — дословная подстрока сырого "
         "`docs/*.md`, каждое арифметическое выражение `Calculation.expression` пересчитано в "
-        "`Decimal` и сверено с `result`; для `ok/partial` источники непустые, для `no_data` "
-        "`calculations` и `sources` пустые.",
+        "`Decimal` и сверено с `result`, каждый расчёт (`Calculation.result` и привязка "
+        "`group_sum`) согласован с текстом `answer`, а все денежные утверждения в `answer` "
+        "подтверждены расчётами или исходными CSV; для `ok/partial` источники непустые, "
+        "для `no_data` `calculations` и `sources` пустые.",
         "4. **Итоговый зачёт кейса (`passed`):** `facts_ok AND faithfulness_ok` + "
         "наличие коррелированной записи `trace_id` в JSONL-трейсе.",
+        "5. **Границы автоматической проверки:** автопроверка гарантирует независимый "
+        "пересчёт по CSV (`sum`/`group_sum` сверяется напрямую с денежным полем указанных "
+        "`record_ids`), дословность цитат по `docs/*.md`, согласованность `answer` ↔ "
+        "`calculations` и привязку «контрагент ↔ сумма» в топе, но не заменяет юридическую "
+        "экспертизу текстов договоров (отсутствуют в выгрузке), проверку наличия обеспечения "
+        "по п. 4.2 УП и ручную оценку стилистики/полноты свободных формулировок вне "
+        "детерминированных правил.",
         "",
         "## Сводные итоги",
         "",
@@ -891,12 +1158,13 @@ def main() -> None:
                 "без вызова оцениваемых инструментов, репозитория и RAG."
             ),
             "facts_ok": (
-                "Точное совпадение status, наличие всех эталонных чисел (±0.01), "
-                "ожидаемых record_ids/документов/маркеров, отсутствие подмен при no_data."
+                "Точное совпадение status, наличие эталонных чисел именно в answer (±0.01), "
+                "привязка контрагент↔сумма для топа, ожидаемые record_ids/документы/маркеры."
             ),
             "faithfulness_ok": (
-                "Проверка всех DataSource по сырым CSV, дословности всех DocumentSource "
-                "по сырым docs/*.md, пересчёт Calculation.expression в Decimal."
+                "Проверка DataSource по сырым CSV, дословности DocumentSource по docs/*.md, "
+                "пересчёт Calculation.expression в Decimal, согласованность calculations и "
+                "денежных утверждений в answer (в т.ч. привязка group_sum)."
             ),
             "passed": "facts_ok AND faithfulness_ok AND matched X-Trace-Id in JSONL",
         },

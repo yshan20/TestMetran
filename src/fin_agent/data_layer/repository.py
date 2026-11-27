@@ -39,6 +39,58 @@ def strip_legal_form(value: str) -> str:
     return LEGAL_PREFIX_RE.sub("", normalize_name(value)).strip()
 
 
+def compute_doubtful_debt_reserve(records: list[dict[str, Any]]) -> dict[str, Any]:
+    """Считает оценочный резерв по сомнительным долгам (п. 4.3 УП, ROUND_HALF_UP) по выборке ДЗ."""
+    items: list[dict[str, Any]] = []
+    reserve_terms: list[Decimal] = []
+    reserve_ids: list[str] = []
+    all_ids: list[str] = []
+
+    for rec in records:
+        inv = str(rec["invoice"])
+        all_ids.append(inv)
+        days = int(rec["overdue_days"])
+        amt = round_money(to_decimal(rec["amount"]))
+        if 45 <= days <= 90:
+            rate_pct = 50
+            res = round_money(amt * Decimal("0.5"))
+        elif days > 90:
+            rate_pct = 100
+            res = round_money(amt)
+        else:
+            continue
+        items.append(
+            {
+                "invoice": inv,
+                "counterparty": str(rec.get("counterparty", "")),
+                "overdue_days": days,
+                "amount": amt,
+                "rate_pct": rate_pct,
+                "reserve": res,
+            }
+        )
+        reserve_terms.append(res)
+        reserve_ids.append(inv)
+
+    total_reserve = sum_money(reserve_terms)
+    if len(items) == 1:
+        it = items[0]
+        factor = "0.50" if it["rate_pct"] == 50 else "1.00"
+        expression = f"{it['amount']:.2f} * {factor}"
+    elif items:
+        expression = build_sum_expression(reserve_terms, max_terms=max(8, len(reserve_terms)))
+    else:
+        expression = "0.00"
+
+    return {
+        "total_reserve": total_reserve,
+        "expression": expression,
+        "items": items,
+        "record_ids": reserve_ids or all_ids,
+        "data_limitation": RESERVE_COLLATERAL_LIMITATION,
+    }
+
+
 class SqliteFinanceRepository:
     """Реализация `FinanceRepositoryProtocol` поверх read-only SQLite."""
 
@@ -214,6 +266,9 @@ class SqliteFinanceRepository:
 
         detail_limit = self._clamp_detail_limit(limit)
         detail_records = scoped_records[:detail_limit]
+        reserve_summary = (
+            compute_doubtful_debt_reserve(scoped_records) if grouped is None else None
+        )
 
         return {
             "found": True,
@@ -229,6 +284,7 @@ class SqliteFinanceRepository:
             "records": detail_records,
             "grouped": grouped,
             "record_ids": record_ids,
+            "reserve_summary": reserve_summary,
             "file": "receivables.csv",
         }
 

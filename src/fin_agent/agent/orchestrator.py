@@ -38,6 +38,7 @@ def estimate_input_tokens(
 def _compact_payload_for_llm(payload: dict[str, Any]) -> dict[str, Any]:
     """Убирает дублирующие детальные строки из tool-сообщения для экономии бюджета токенов."""
     compact = dict(payload)
+    compact.pop("reserve_summary", None)
     if compact.get("grouped") and "records" in compact:
         compact["records"] = compact["records"][:5]
     elif isinstance(compact.get("records"), list) and len(compact["records"]) > 15:
