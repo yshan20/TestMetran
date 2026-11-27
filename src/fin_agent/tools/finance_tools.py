@@ -288,6 +288,13 @@ class GetAccountBalancesTool(BaseTool):
 
     def execute(self, args: AccountBalancesArgs) -> ToolExecutionResult:
         res = self._repo.get_account_balances(account=args.account)
+        acc_clean = (args.account or "").strip()
+        subj = f"счёт {acc_clean}" if acc_clean else None
+        warnings: list[str] = []
+        if not res["found"] and acc_clean:
+            warnings.append(
+                f"Счёт '{acc_clean}' отсутствует в выгрузке ОСВ (account_balances.csv)."
+            )
         sources = (
             [DataSource(file=res["file"], record_ids=list(res["record_ids"]))]
             if res["record_ids"]
@@ -299,6 +306,8 @@ class GetAccountBalancesTool(BaseTool):
             has_data=res["found"],
             payload=res,
             sources=sources,
+            warnings=warnings,
+            subject_query=subj,
         )
 
 

@@ -63,6 +63,21 @@ class DraftPaymentArgs(BaseModel):
             )
         return cleaned
 
+    @field_validator("amount")
+    @classmethod
+    def validate_positive_kopecks(cls, value: Decimal | None) -> Decimal | None:
+        if value is None:
+            return None
+        if not value.is_finite():
+            raise ValueError("Сумма платежа должна быть конечным числом.")
+        quantized = round_money(value)
+        if quantized < Decimal("0.01") or value != quantized:
+            raise ValueError(
+                "Сумма платежа должна быть положительной и кратной копейке "
+                "(не менее 0.01 RUB, не более 2 знаков после запятой)."
+            )
+        return quantized
+
     @field_validator("payment_date")
     @classmethod
     def validate_iso_date(cls, value: str | None) -> str | None:
@@ -191,6 +206,19 @@ class DraftPaymentTool(BaseTool):
             )
 
         payment_amount = round_money(args.amount) if args.amount is not None else remaining
+        if payment_amount < Decimal("0.01"):
+            err = (
+                "Сумма платежа должна составлять не менее 0.01 RUB "
+                "(положительная сумма в копейках)."
+            )
+            return ToolExecutionResult(
+                tool_name=self.name,
+                ok=False,
+                has_data=False,
+                payload={"error": err, "invoice_number": args.invoice_number},
+                error=err,
+                subject_query=args.invoice_number,
+            )
         if payment_amount > remaining:
             err = (
                 f"Запрошенная сумма ({payment_amount:.2f} RUB) превышает неоплаченный остаток "
@@ -207,10 +235,9 @@ class DraftPaymentTool(BaseTool):
 
         pay_date = args.payment_date or self._reporting_date.isoformat()
         remaining_after = round_money(remaining - payment_amount)
-        purpose = (
-            f"Оплата по счёту {info['invoice_number']} от {info['invoice_date']} "
-            f"(в т.ч. НДС 20%)"
-        )
+        is_partial = args.amount is not None and payment_amount < remaining
+        purpose_prefix = "Частичная оплата" if is_partial else "Оплата"
+        purpose = f"{purpose_prefix} по счёту {info['invoice_number']} от {info['invoice_date']}"
 
         # Детерминированный идентификатор черновика (SHA-256 от канонических реквизитов)
         fingerprint_src = (
@@ -264,19 +291,50 @@ class DraftPaymentTool(BaseTool):
         )
         self._store.save(doc)
 
+        pay_expr = (
+            f"{payment_amount:.2f}"
+            if args.amount is not None
+            else f"{info['invoice_amount']:.2f} - {info['already_paid']:.2f}"
+        )
+        pay_desc = (
+            f"Запрошенная сумма черновика платежа {draft_id} по счёту "
+            f"{info['invoice_number']} (dry-run, без проведения)"
+            if args.amount is not None
+            else f"Сумма черновика платежа {draft_id} по счёту "
+            f"{info['invoice_number']} (dry-run, без проведения)"
+        )
         calcs = [
             Calculation(
                 operation="payment_draft_amount",
-                expression=f"{info['invoice_amount']:.2f} - {info['already_paid']:.2f}",
+                expression=pay_expr,
                 result=payment_amount,
                 currency="RUB",
+                description=pay_desc,
+                source_file="invoices_received.csv",
+                record_ids=[info["invoice_number"]],
+            ),
+            Calculation(
+                operation="invoice_remaining_before_payment",
+                expression=f"{info['invoice_amount']:.2f} - {info['already_paid']:.2f}",
+                result=remaining,
+                currency="RUB",
                 description=(
-                    f"Сумма черновика платежа {draft_id} по счёту {info['invoice_number']} "
-                    "(dry-run, без проведения)"
+                    f"Неоплаченный остаток по счёту {info['invoice_number']} до платежа"
                 ),
                 source_file="invoices_received.csv",
                 record_ids=[info["invoice_number"]],
-            )
+            ),
+            Calculation(
+                operation="invoice_remaining_after_payment",
+                expression=f"{remaining:.2f} - {payment_amount:.2f}",
+                result=remaining_after,
+                currency="RUB",
+                description=(
+                    f"Остаток по счёту {info['invoice_number']} после платежа (расчётно)"
+                ),
+                source_file="invoices_received.csv",
+                record_ids=[info["invoice_number"]],
+            ),
         ]
         sources = [
             DataSource(file="invoices_received.csv", record_ids=[info["invoice_number"]]),

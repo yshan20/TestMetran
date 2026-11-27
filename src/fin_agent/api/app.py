@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -45,9 +46,23 @@ def create_app(
 
     @app.exception_handler(RequestValidationError)
     async def validation_exception_handler(
-        _request: Request, exc: RequestValidationError
+        request: Request, exc: RequestValidationError
     ) -> JSONResponse:
         errors = [err.get("msg", "Ошибка валидации") for err in exc.errors()]
+        raw_question = ""
+        if isinstance(exc.body, dict) and "question" in exc.body:
+            raw_question = str(exc.body.get("question") or "")
+        elif isinstance(exc.body, str):
+            raw_question = exc.body
+
+        trace_id: str
+        agent: FinanceAgentOrchestrator | None = getattr(app.state, "orchestrator", None)
+        if agent is not None and request.url.path == "/ask":
+            trace = agent.record_rejected_request(raw_question, errors)
+            trace_id = trace.trace_id
+        else:
+            trace_id = uuid.uuid4().hex[:12]
+
         payload = AskResponse(
             answer="Некорректный входной запрос.",
             status="error",
@@ -58,6 +73,7 @@ def create_app(
         return JSONResponse(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             content=payload.model_dump(mode="json"),
+            headers={"X-Trace-Id": trace_id},
         )
 
     @app.get("/health")
@@ -79,22 +95,25 @@ def create_app(
     @app.post("/ask", response_model=AskResponse)
     def ask(request: AskRequest, response: Response) -> AskResponse | JSONResponse:
         active_settings: Settings = app.state.settings
+        agent: FinanceAgentOrchestrator = app.state.orchestrator
         if len(request.question) > active_settings.max_question_length:
+            warn = (
+                f"Длина вопроса ({len(request.question)}) превышает лимит "
+                f"{active_settings.max_question_length} симв."
+            )
+            trace = agent.record_rejected_request(request.question, [warn])
             payload = AskResponse(
                 answer="Некорректный входной запрос.",
                 status="error",
                 calculations=[],
                 sources=[],
-                warnings=[
-                    f"Длина вопроса ({len(request.question)}) превышает лимит "
-                    f"{active_settings.max_question_length} симв."
-                ],
+                warnings=[warn],
             )
             return JSONResponse(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 content=payload.model_dump(mode="json"),
+                headers={"X-Trace-Id": trace.trace_id},
             )
-        agent: FinanceAgentOrchestrator = app.state.orchestrator
         ask_resp, trace = agent.ask_with_trace(request.question)
         response.headers["X-Trace-Id"] = trace.trace_id
         return ask_resp

@@ -109,3 +109,71 @@ def test_valid_ask_returns_required_schema(tmp_path: Path) -> None:
         body = resp.json()
         for required_key in ("answer", "status", "calculations", "sources", "warnings"):
             assert required_key in body
+
+
+def test_tracing_correlates_rejected_422_and_avoids_double_writes(tmp_path: Path) -> None:
+    trace_file = tmp_path / "traces.jsonl"
+
+    class CountingMockLLM(StaticMockLLM):
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def chat(self, *args: Any, **kwargs: Any) -> LLMResponse:
+            self.calls += 1
+            return super().chat(*args, **kwargs)
+
+    llm = CountingMockLLM()
+    cfg = Settings(
+        embedding_provider="lexical",
+        data_dir=Path("data"),
+        docs_dir=Path("docs"),
+        reporting_date=date(2026, 7, 31),
+        max_question_length=10,
+        trace_log_path=trace_file,
+    )
+    runtime = build_runtime(cfg, llm_client=llm)
+    app = create_app(orchestrator=runtime.orchestrator, settings=cfg)
+
+    with TestClient(app) as client:
+        # 1. Пустой вопрос -> 422 + X-Trace-Id + строка JSONL с нулевыми токенами и витками
+        r_empty = client.post("/ask", json={"question": "   "})
+        assert r_empty.status_code == 422
+        tid_empty = r_empty.headers.get("X-Trace-Id")
+        assert tid_empty
+        assert llm.calls == 0
+
+        # 2. Превышение настроенного max_question_length=10 -> 422 + X-Trace-Id + строка JSONL
+        r_long = client.post("/ask", json={"question": "а" * 11})
+        assert r_long.status_code == 422
+        tid_long = r_long.headers.get("X-Trace-Id")
+        assert tid_long and tid_long != tid_empty
+        assert llm.calls == 0
+
+        # 3. Обычный валидный запрос -> 200 + X-Trace-Id + ровно одна строка JSONL (без дублей)
+        r_ok = client.post("/ask", json={"question": "Ромашка?"})
+        assert r_ok.status_code == 200
+        tid_ok = r_ok.headers.get("X-Trace-Id")
+        assert tid_ok
+        assert llm.calls == 1
+
+    lines = [json.loads(line) for line in trace_file.read_text(encoding="utf-8").splitlines()]
+    assert len(lines) == 3, f"Ожидалось ровно 3 записи без дублей, получено {len(lines)}"
+    by_id = {row["trace_id"]: row for row in lines}
+    assert set(by_id.keys()) == {tid_empty, tid_long, tid_ok}
+
+    for rej_tid in (tid_empty, tid_long):
+        row = by_id[rej_tid]
+        assert row["status"] == "error"
+        assert row["steps"] == 0
+        assert row["tool_calls"] == []
+        assert row["usage"] == {
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "total_tokens": 0,
+        }
+        assert row["estimated_cost_usd"] == 0.0
+        assert row["error"]
+
+    ok_row = by_id[tid_ok]
+    assert ok_row["steps"] == 1
+    assert ok_row["usage"]["total_tokens"] == 20

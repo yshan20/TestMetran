@@ -617,6 +617,7 @@ class SqliteFinanceRepository:
         )
         all_amounts: list[Decimal] = []
         overdue_amounts: list[Decimal] = []
+        overdue_ids: list[str] = []
         bucket_50: list[dict[str, Any]] = []
         bucket_100: list[dict[str, Any]] = []
         reserve_terms: list[Decimal] = []
@@ -628,6 +629,7 @@ class SqliteFinanceRepository:
             all_amounts.append(amt)
             if r["status"] == "overdue":
                 overdue_amounts.append(amt)
+                overdue_ids.append(r["invoice"])
             if 45 <= days <= 90:
                 res = round_money(amt * Decimal("0.5"))
                 bucket_50.append(
@@ -680,7 +682,14 @@ class SqliteFinanceRepository:
             "collateral_data_available": False,
             "data_limitation": RESERVE_COLLATERAL_LIMITATION,
             "total_receivables": total_dz,
+            "total_receivables_expression": build_sum_expression(
+                all_amounts, max_terms=max(8, len(all_amounts))
+            ),
             "overdue_receivables": overdue_dz,
+            "overdue_receivables_expression": build_sum_expression(
+                overdue_amounts, max_terms=max(8, len(overdue_amounts))
+            ),
+            "overdue_record_ids": overdue_ids,
             "over_90_days_receivables": over_90_dz,
             "overdue_share_pct": overdue_share,
             "over_90_share_pct": over_90_share,
@@ -760,10 +769,36 @@ class SqliteFinanceRepository:
             if not matches:
                 return {
                     "found": False,
+                    "ambiguous": False,
                     "scope": "counterparty",
                     "counterparty_query": counterparty,
                     "message": f"Контрагент '{counterparty}' не найден в справочнике.",
                     "record_ids": [],
+                }
+            if len(matches) > 1:
+                candidates = [
+                    {
+                        "name": c["name"],
+                        "inn": c["inn"],
+                        "type": c["type"],
+                        "region": c["region"],
+                        "manager": c["manager"],
+                    }
+                    for c in matches
+                ]
+                cand_desc = ", ".join(f"{c['name']} (ИНН {c['inn']})" for c in matches)
+                return {
+                    "found": False,
+                    "ambiguous": True,
+                    "scope": "counterparty",
+                    "counterparty_query": counterparty,
+                    "candidates": candidates,
+                    "candidate_inns": [c["inn"] for c in matches],
+                    "message": (
+                        f"Запрос '{counterparty}' неоднозначен: найдено {len(matches)} "
+                        f"контрагента ({cand_desc}). Уточните полное наименование или ИНН."
+                    ),
+                    "record_ids": [c["inn"] for c in matches],
                 }
             cp = matches[0]
             rec = self.query_receivables(counterparty=cp["name"])
@@ -771,6 +806,7 @@ class SqliteFinanceRepository:
             net = round_money(rec["total"] - pay["total"])
             return {
                 "found": True,
+                "ambiguous": False,
                 "scope": "counterparty",
                 "reporting_date": self._reporting_date.isoformat(),
                 "counterparty": cp["name"],
@@ -799,17 +835,23 @@ class SqliteFinanceRepository:
             "scope": "company",
             "reporting_date": self._reporting_date.isoformat(),
             "total_receivables": reserve["total_receivables"],
+            "total_receivables_expression": reserve["total_receivables_expression"],
             "overdue_receivables": reserve["overdue_receivables"],
+            "overdue_receivables_expression": reserve["overdue_receivables_expression"],
             "overdue_share_pct": reserve["overdue_share_pct"],
             "over_90_share_pct": reserve["over_90_share_pct"],
             "total_payables": payables["total"],
+            "total_payables_expression": payables["expression"],
             "overdue_payables": overdue_payables["total"],
+            "overdue_payables_expression": overdue_payables["expression"],
             "cash_51_balance": cash_51,
             "estimated_reserve": reserve["total_reserve"],
             "reserve_expression": reserve["reserve_expression"],
             "reserve_record_ids": reserve["reserve_record_ids"],
             "receivable_record_ids": reserve["all_record_ids"],
+            "overdue_receivable_record_ids": reserve["overdue_record_ids"],
             "payable_record_ids": payables["record_ids"],
+            "overdue_payable_record_ids": overdue_payables["record_ids"],
             "data_limitation": reserve["data_limitation"],
         }
 

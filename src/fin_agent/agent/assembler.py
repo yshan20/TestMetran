@@ -274,6 +274,17 @@ def _render_payment_draft(payload: dict[str, Any]) -> str:
 
 
 def _render_debt_snapshot(payload: dict[str, Any]) -> str:
+    if payload.get("ambiguous"):
+        q = payload.get("counterparty_query", "")
+        cands = payload.get("candidates") or []
+        cand_list = "; ".join(
+            f"{c['name']} (ИНН {c['inn']}, тип {c.get('type', '-')})" for c in cands
+        )
+        return (
+            f"Запрос «{q}» неоднозначен (MCP debt_snapshot): найдено {len(cands)} контрагента — "
+            f"{cand_list}. Суммы задолженности не показаны, чтобы не выбрать случайную компанию; "
+            "уточните полное наименование или ИНН."
+        )
     rep_date = payload.get("reporting_date", "2026-07-31")
     if payload.get("scope") == "counterparty":
         return (
@@ -495,6 +506,14 @@ class ResponseAssembler:
         else:
             effective_data_tools = [r for r in raw_data_ok if r.has_data]
 
+        ambiguous_targeted = [
+            r
+            for r in targeted_data
+            if isinstance(r.payload, dict) and r.payload.get("ambiguous")
+        ]
+        if ambiguous_targeted and not failed_targeted:
+            effective_data_tools = list(succeeded_targeted)
+
         # 2. Детерминированный сбор расчётов, табличных источников и системных предупреждений
         calculations: list[Calculation] = []
         data_ids_by_file: dict[str, list[str]] = {}
@@ -645,7 +664,7 @@ class ResponseAssembler:
             else:
                 answer_sections.append(_render_rag_sources(verified_doc_sources))
 
-        if (failed_tools or unresolved_subjects) and status == "ok":
+        if (failed_tools or unresolved_subjects or ambiguous_targeted) and status == "ok":
             status = "partial"
 
         if not answer_sections:

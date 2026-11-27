@@ -1,0 +1,1144 @@
+{
+  "generated_at_utc": "2026-11-27T15:32:18Z",
+  "mode": "inprocess_fastapi_post_ask",
+  "command": "uv run python scripts/run_eval.py --output eval/eval_report.json --markdown eval/eval_report.md",
+  "config": {
+    "llm_model": "deepseek-flash",
+    "llm_temperature": 0.0,
+    "agent_max_steps": 6,
+    "agent_max_total_tokens": 24000,
+    "embedding_provider": "fastembed",
+    "embedding_model": "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2",
+    "rag_top_k": 4,
+    "price_input_per_1m": 0.27,
+    "price_output_per_1m": 1.1
+  },
+  "scoring_rules": {
+    "independent_ground_truth": "Вычислено напрямую из data/*.csv и docs/*.md (csv + Decimal), без вызова оцениваемых инструментов, репозитория и RAG.",
+    "facts_ok": "Точное совпадение status, наличие всех эталонных чисел (±0.01), ожидаемых record_ids/документов/маркеров, отсутствие подмен при no_data.",
+    "faithfulness_ok": "Проверка всех DataSource по сырым CSV, дословности всех DocumentSource по сырым docs/*.md, пересчёт Calculation.expression в Decimal.",
+    "passed": "facts_ok AND faithfulness_ok AND matched X-Trace-Id in JSONL"
+  },
+  "summary": {
+    "total_cases": 14,
+    "passed": 14,
+    "failed": 0,
+    "pass_rate_pct": 100.0,
+    "facts_ok": 14,
+    "facts_rate_pct": 100.0,
+    "faithfulness_ok": 14,
+    "faithfulness_rate_pct": 100.0,
+    "positive_total": 9,
+    "positive_passed": 9,
+    "negative_total": 5,
+    "negative_passed": 5,
+    "traces_matched": 14,
+    "total_tokens": 136024,
+    "avg_tokens": 9716.0,
+    "total_cost_usd": 0.045275,
+    "avg_cost_usd": 0.003234,
+    "avg_steps": 2.29,
+    "max_steps": 4,
+    "avg_latency_ms": 4195.6
+  },
+  "cases": [
+    {
+      "case_id": "E01",
+      "category": "simple_receivable",
+      "is_negative": false,
+      "question": "Сколько нам должна компания «Ромашка»?",
+      "expected_summary": "status=ok; ДЗ ООО Ромашка = 2600080.15 RUB; источники ['СБ-00026', 'СБ-00010']; направление: покупатель должен компании.",
+      "expected_status": "ok",
+      "http_status": 200,
+      "observed_status": "ok",
+      "observed_answer": "Дебиторская задолженность ООО Ромашка перед компанией на 2026-07-31 составляет 2 600 080,15 RUB (расчёт: 1512769.77 + 1087310.38; счета: СБ-00026 — 1 512 769,77 RUB (просрочка 28 дн.); СБ-00010 — 1 087 310,38 RUB (текущая)). Справочник контрагентов (counterparties.csv): ООО Ромашка (ИНН 7701234567, тип buyer, Москва, менеджер Иванова А.С.) — дебиторская задолженность (должен компании): 2 600 080,15 RUB; кредиторская задолженность (компания должна): 0,00 RUB. Источники данных: receivables.csv [СБ-00026, СБ-00010]; counterparties.csv [7701234567].",
+      "observed_calculations": [
+        {
+          "operation": "sum",
+          "expression": "1512769.77 + 1087310.38",
+          "result": 2600080.15,
+          "currency": "RUB",
+          "unit": null,
+          "description": "Сумма дебиторской задолженности",
+          "source_file": "receivables.csv",
+          "record_ids": [
+            "СБ-00026",
+            "СБ-00010"
+          ]
+        }
+      ],
+      "observed_sources": [
+        {
+          "type": "data",
+          "file": "receivables.csv",
+          "record_ids": [
+            "СБ-00026",
+            "СБ-00010"
+          ]
+        },
+        {
+          "type": "data",
+          "file": "counterparties.csv",
+          "record_ids": [
+            "7701234567"
+          ]
+        }
+      ],
+      "observed_warnings": [],
+      "facts_ok": true,
+      "fact_issues": [],
+      "faithfulness_ok": true,
+      "faithfulness_issues": [],
+      "passed": true,
+      "trace": {
+        "trace_id": "c57120f72a42",
+        "matched": true,
+        "steps": 2,
+        "tools": [
+          "query_receivables",
+          "lookup_counterparty"
+        ],
+        "prompt_tokens": 6968,
+        "completion_tokens": 336,
+        "total_tokens": 7304,
+        "estimated_cost_usd": 0.002251,
+        "latency_ms": 3146.16
+      }
+    },
+    {
+      "case_id": "E02",
+      "category": "top_overdue_debtors",
+      "is_negative": false,
+      "question": "Назови топ-5 должников по сумме просроченной дебиторской задолженности.",
+      "expected_summary": "status=ok; Топ-5: ООО ПродТорг (5605469.33), ООО ТоргСервис (3993696.73), ИП Смирнов А.А. (3121675.86), АО СтройИнвест (2678147.57), ООО ДорСервис (2186083.22); итого просрочено 22910843.14 RUB.",
+      "expected_status": "ok",
+      "http_status": 200,
+      "observed_status": "ok",
+      "observed_answer": "Дебиторская задолженность по группам (покупатели должны компании на 2026-07-31): 1. ООО ПродТорг — 5 605 469,33 RUB (СБ-00023, СБ-00005); 2. ООО ТоргСервис — 3 993 696,73 RUB (СБ-00009); 3. ИП Смирнов А.А. — 3 121 675,86 RUB (СБ-00014); 4. АО СтройИнвест — 2 678 147,57 RUB (СБ-00007); 5. ООО ДорСервис — 2 186 083,22 RUB (СБ-00021). Итого по выбранным группам: 17 585 072,71 RUB (всего в отфильтрованной выборке: 22 910 843,14 RUB, счетов: 10). Источники данных: receivables.csv [СБ-00023, СБ-00005, СБ-00009, СБ-00014, СБ-00007, СБ-00021].",
+      "observed_calculations": [
+        {
+          "operation": "group_sum",
+          "expression": "4295866.40 + 1309602.93",
+          "result": 5605469.33,
+          "currency": "RUB",
+          "unit": null,
+          "description": "ДЗ (ООО ПродТорг)",
+          "source_file": "receivables.csv",
+          "record_ids": [
+            "СБ-00023",
+            "СБ-00005"
+          ]
+        },
+        {
+          "operation": "group_sum",
+          "expression": "3993696.73",
+          "result": 3993696.73,
+          "currency": "RUB",
+          "unit": null,
+          "description": "ДЗ (ООО ТоргСервис)",
+          "source_file": "receivables.csv",
+          "record_ids": [
+            "СБ-00009"
+          ]
+        },
+        {
+          "operation": "group_sum",
+          "expression": "3121675.86",
+          "result": 3121675.86,
+          "currency": "RUB",
+          "unit": null,
+          "description": "ДЗ (ИП Смирнов А.А.)",
+          "source_file": "receivables.csv",
+          "record_ids": [
+            "СБ-00014"
+          ]
+        },
+        {
+          "operation": "group_sum",
+          "expression": "2678147.57",
+          "result": 2678147.57,
+          "currency": "RUB",
+          "unit": null,
+          "description": "ДЗ (АО СтройИнвест)",
+          "source_file": "receivables.csv",
+          "record_ids": [
+            "СБ-00007"
+          ]
+        },
+        {
+          "operation": "group_sum",
+          "expression": "2186083.22",
+          "result": 2186083.22,
+          "currency": "RUB",
+          "unit": null,
+          "description": "ДЗ (ООО ДорСервис)",
+          "source_file": "receivables.csv",
+          "record_ids": [
+            "СБ-00021"
+          ]
+        }
+      ],
+      "observed_sources": [
+        {
+          "type": "data",
+          "file": "receivables.csv",
+          "record_ids": [
+            "СБ-00023",
+            "СБ-00005",
+            "СБ-00009",
+            "СБ-00014",
+            "СБ-00007",
+            "СБ-00021"
+          ]
+        }
+      ],
+      "observed_warnings": [],
+      "facts_ok": true,
+      "fact_issues": [],
+      "faithfulness_ok": true,
+      "faithfulness_issues": [],
+      "passed": true,
+      "trace": {
+        "trace_id": "d4a1e08d98cb",
+        "matched": true,
+        "steps": 2,
+        "tools": [
+          "query_receivables"
+        ],
+        "prompt_tokens": 7439,
+        "completion_tokens": 833,
+        "total_tokens": 8272,
+        "estimated_cost_usd": 0.002925,
+        "latency_ms": 4098.15
+      }
+    },
+    {
+      "case_id": "E03",
+      "category": "payables_due_august",
+      "is_negative": false,
+      "question": "Какие счета поставщиков нужно оплатить в августе 2026 года и на какую сумму?",
+      "expected_summary": "status=ok; КЗ к оплате в августе 2026 = 3514117.81 RUB; счета ['ВХ-00005', 'ВХ-00012'].",
+      "expected_status": "ok",
+      "http_status": 200,
+      "observed_status": "ok",
+      "observed_answer": "Кредиторская задолженность компании перед поставщиками на 2026-07-31 составляет 3 514 117,81 RUB по 2 счетам (расчёт: 2100617.10 + 1413500.71; ВХ-00005 (ООО СветТех) — 2 100 617,10 RUB, срок 2026-08-05; ВХ-00012 (ООО Вектор) — 1 413 500,71 RUB, срок 2026-08-02). Кредиторская задолженность компании перед поставщиками на 2026-07-31 составляет 3 608 615,63 RUB по 4 счетам (расчёт: 1586010.05 + 934631.75 + 816336.80 + 271637.03; ВХ-00002 (ООО Вектор) — 1 586 010,05 RUB, срок 2026-07-22; ВХ-00016 (ООО СветТех) — 934 631,75 RUB, срок 2026-03-18; ВХ-00001 (ООО ЛогистикГрупп) — 816 336,80 RUB, срок 2026-03-16; ВХ-00008 (ООО ТехноСнаб) — 271 637,03 RUB, срок 2026-03-15). Источники данных: invoices_received.csv [ВХ-00005, ВХ-00012, ВХ-00002, ВХ-00016, ВХ-00001, ВХ-00008]. Согласно регламенту: (docs/reglament_debitor.md, «2. Термины»): «2.2. Просроченная ДЗ — задолженность, срок оплаты которой по договору наступил и истёк.»; (docs/reglament_debitor.md, «2. Термины»): «2.3. Текущая ДЗ — задолженность, срок оплаты которой ещё не наступил.».",
+      "observed_calculations": [
+        {
+          "operation": "sum",
+          "expression": "2100617.10 + 1413500.71",
+          "result": 3514117.81,
+          "currency": "RUB",
+          "unit": null,
+          "description": "Сумма задолженности поставщикам",
+          "source_file": "invoices_received.csv",
+          "record_ids": [
+            "ВХ-00005",
+            "ВХ-00012"
+          ]
+        },
+        {
+          "operation": "sum",
+          "expression": "1586010.05 + 934631.75 + 816336.80 + 271637.03",
+          "result": 3608615.63,
+          "currency": "RUB",
+          "unit": null,
+          "description": "Сумма задолженности поставщикам",
+          "source_file": "invoices_received.csv",
+          "record_ids": [
+            "ВХ-00002",
+            "ВХ-00016",
+            "ВХ-00001",
+            "ВХ-00008"
+          ]
+        }
+      ],
+      "observed_sources": [
+        {
+          "type": "data",
+          "file": "invoices_received.csv",
+          "record_ids": [
+            "ВХ-00005",
+            "ВХ-00012",
+            "ВХ-00002",
+            "ВХ-00016",
+            "ВХ-00001",
+            "ВХ-00008"
+          ]
+        },
+        {
+          "type": "document",
+          "file": "docs/reglament_debitor.md",
+          "section": "2. Термины",
+          "quote": "2.2. Просроченная ДЗ — задолженность, срок оплаты которой по договору наступил и истёк."
+        },
+        {
+          "type": "document",
+          "file": "docs/reglament_debitor.md",
+          "section": "2. Термины",
+          "quote": "2.3. Текущая ДЗ — задолженность, срок оплаты которой ещё не наступил."
+        }
+      ],
+      "observed_warnings": [],
+      "facts_ok": true,
+      "fact_issues": [],
+      "faithfulness_ok": true,
+      "faithfulness_issues": [],
+      "passed": true,
+      "trace": {
+        "trace_id": "386fbd6983ba",
+        "matched": true,
+        "steps": 3,
+        "tools": [
+          "query_payables",
+          "query_payables",
+          "search_regulations"
+        ],
+        "prompt_tokens": 12761,
+        "completion_tokens": 1306,
+        "total_tokens": 14067,
+        "estimated_cost_usd": 0.004882,
+        "latency_ms": 7738.04
+      }
+    },
+    {
+      "case_id": "E04",
+      "category": "turnovers_q2_2026",
+      "is_negative": false,
+      "question": "Какой оборот по выставленным покупателям счетам (счёт 62) за 2 квартал 2026 года?",
+      "expected_summary": "status=ok; оборот по выставленным счетам 01.04–30.06.2026 = 21397501.10 RUB (11 счетов).",
+      "expected_status": "ok",
+      "http_status": 200,
+      "observed_status": "ok",
+      "observed_answer": "Оборот по счёту 62 (Дт, выставлено покупателям) за период 2026-04-01..2026-06-30: 21 397 501,10 RUB (документов: 11; расчёт: 3825925.10 + 1308643.33 + 481819.60 + 1973677.52 + 1309602.93 + 1512769.77 + 3993696.73 + 836432.83 + ... (11 слагаемых)). Источники данных: invoices_issued.csv [СБ-00007, СБ-00011, СБ-00019, СБ-00018, СБ-00005, СБ-00026, СБ-00009, СБ-00013, СБ-00014, СБ-00010, ...].",
+      "observed_calculations": [
+        {
+          "operation": "sum",
+          "expression": "3825925.10 + 1308643.33 + 481819.60 + 1973677.52 + 1309602.93 + 1512769.77 + 3993696.73 + 836432.83 + ... (11 слагаемых)",
+          "result": 21397501.1,
+          "currency": "RUB",
+          "unit": null,
+          "description": "Оборот (62_dt_issued)",
+          "source_file": "invoices_issued.csv",
+          "record_ids": [
+            "СБ-00007",
+            "СБ-00011",
+            "СБ-00019",
+            "СБ-00018",
+            "СБ-00005",
+            "СБ-00026",
+            "СБ-00009",
+            "СБ-00013",
+            "СБ-00014",
+            "СБ-00010",
+            "СБ-00020"
+          ]
+        }
+      ],
+      "observed_sources": [
+        {
+          "type": "data",
+          "file": "invoices_issued.csv",
+          "record_ids": [
+            "СБ-00007",
+            "СБ-00011",
+            "СБ-00019",
+            "СБ-00018",
+            "СБ-00005",
+            "СБ-00026",
+            "СБ-00009",
+            "СБ-00013",
+            "СБ-00014",
+            "СБ-00010",
+            "СБ-00020"
+          ]
+        }
+      ],
+      "observed_warnings": [],
+      "facts_ok": true,
+      "fact_issues": [],
+      "faithfulness_ok": true,
+      "faithfulness_issues": [],
+      "passed": true,
+      "trace": {
+        "trace_id": "c933d9b27c36",
+        "matched": true,
+        "steps": 2,
+        "tools": [
+          "query_turnovers"
+        ],
+        "prompt_tokens": 7609,
+        "completion_tokens": 455,
+        "total_tokens": 8064,
+        "estimated_cost_usd": 0.002555,
+        "latency_ms": 2756.11
+      }
+    },
+    {
+      "case_id": "E05",
+      "category": "account_balance_51",
+      "is_negative": false,
+      "question": "Какой остаток денежных средств на расчётном счёте 51 на конец периода?",
+      "expected_summary": "status=ok; конечное сальдо Дт сч. 51 = 19498370.80 RUB.",
+      "expected_status": "ok",
+      "http_status": 200,
+      "observed_status": "ok",
+      "observed_answer": "Оборотно-сальдовая ведомость за 2026-01-01..2026-07-31 (account_balances.csv): счёт 51 — сальдо нач. Дт 2 450 000,00 / Кт 0,00 RUB, оборот Дт 31 835 993,56 / Кт 14 787 622,76 RUB, сальдо кон. Дт 19 498 370,80 / Кт 0,00 RUB. Источники данных: account_balances.csv [51].",
+      "observed_calculations": [],
+      "observed_sources": [
+        {
+          "type": "data",
+          "file": "account_balances.csv",
+          "record_ids": [
+            "51"
+          ]
+        }
+      ],
+      "observed_warnings": [],
+      "facts_ok": true,
+      "fact_issues": [],
+      "faithfulness_ok": true,
+      "faithfulness_issues": [],
+      "passed": true,
+      "trace": {
+        "trace_id": "d982e37e4d1c",
+        "matched": true,
+        "steps": 2,
+        "tools": [
+          "get_account_balances"
+        ],
+        "prompt_tokens": 6611,
+        "completion_tokens": 251,
+        "total_tokens": 6862,
+        "estimated_cost_usd": 0.002061,
+        "latency_ms": 2334.03
+      }
+    },
+    {
+      "case_id": "E06",
+      "category": "reserve_and_kpi",
+      "is_negative": false,
+      "question": "Рассчитай оценочный резерв по сомнительным долгам на 31.07.2026 и долю просроченной дебиторской задолженности.",
+      "expected_summary": "status=ok; оценочный резерв = 8687373.03 RUB, доля просроченной ДЗ = 81.64%; счета резерва ['СБ-00023', 'СБ-00007', 'СБ-00021', 'СБ-00025'].",
+      "expected_status": "ok",
+      "http_status": 200,
+      "observed_status": "ok",
+      "observed_answer": "Оценочный резерв по сомнительным долгам на 2026-07-31: 8 687 373,03 RUB (50% для 45–90 дн.: СБ-00007 (АО СтройИнвест, 60 дн.) → 1 339 073,79 RUB; 100% для >90 дн.: СБ-00025 (ООО Альфа-Трейд, 142 дн.) → 866 349,62 RUB; СБ-00023 (ООО ПродТорг, 121 дн.) → 4 295 866,40 RUB; СБ-00021 (ООО ДорСервис, 117 дн.) → 2 186 083,22 RUB). KPI дебиторки: доля просроченной ДЗ — 81,64%, доля ДЗ >90 дн. — 26,18%. Допущение и ограничение данных (п. 4.2 Учётной политики, docs/uchet_politika.md): в выгрузке 1С (receivables.csv) отсутствует признак наличия обеспечения (залога, поручительства или банковской гарантии). Сумма резерва является оценочной (верхняя граница) в допущении, что просроченная задолженность не обеспечена. Источники данных: receivables.csv [СБ-00025, СБ-00023, СБ-00021, СБ-00007, СБ-00005, СБ-00026, СБ-00014, СБ-00009, СБ-00020, СБ-00018, ...]. Согласно регламенту: (docs/reglament_debitor.md, «3. Этапы работы с ДЗ / Стадия 3. Просрочка от 30 до 60 дней»): «При просрочке от 45 дней задолженность включается в расчёт резерва по сомнительным долгам (50% суммы — см. учётную политику).»; (docs/reglament_debitor.md, «3. Этапы работы с ДЗ / Стадия 4. Просрочка от 60 до 90 дней»): «При просрочке более 90 дней резерв формируется в размере 100% суммы.»; (docs/reglament_debitor.md, «5. Ключевые показатели»): «- Доля просроченной ДЗ в общей ДЗ — не более 15% (целевой уровень). - Период оборота ДЗ — не более 60 дней (целевой уровень). - Доля ДЗ со сроком просрочки более 90 дней — не более 5% от общей ДЗ.».",
+      "observed_calculations": [
+        {
+          "operation": "doubtful_debt_reserve",
+          "expression": "866349.62 + 4295866.40 + 2186083.22 + 1339073.79",
+          "result": 8687373.03,
+          "currency": "RUB",
+          "unit": null,
+          "description": "Оценочный резерв по сомнительным долгам на 31.07.2026 (в допущении отсутствия обеспечения по п. 4.2 УП)",
+          "source_file": "receivables.csv",
+          "record_ids": [
+            "СБ-00025",
+            "СБ-00023",
+            "СБ-00021",
+            "СБ-00007"
+          ]
+        },
+        {
+          "operation": "ratio",
+          "expression": "22910843.14 / 28064859.21 * 100",
+          "result": 81.64,
+          "currency": null,
+          "unit": "%",
+          "description": "Доля просроченной ДЗ",
+          "source_file": "receivables.csv",
+          "record_ids": [
+            "СБ-00025",
+            "СБ-00023",
+            "СБ-00021",
+            "СБ-00007",
+            "СБ-00005",
+            "СБ-00026",
+            "СБ-00014",
+            "СБ-00009",
+            "СБ-00020",
+            "СБ-00018",
+            "СБ-00010",
+            "СБ-00013",
+            "СБ-00016",
+            "СБ-00022"
+          ]
+        },
+        {
+          "operation": "ratio",
+          "expression": "7348299.24 / 28064859.21 * 100",
+          "result": 26.18,
+          "currency": null,
+          "unit": "%",
+          "description": "Доля ДЗ с просрочкой более 90 дней",
+          "source_file": "receivables.csv",
+          "record_ids": [
+            "СБ-00025",
+            "СБ-00023",
+            "СБ-00021",
+            "СБ-00007",
+            "СБ-00005",
+            "СБ-00026",
+            "СБ-00014",
+            "СБ-00009",
+            "СБ-00020",
+            "СБ-00018",
+            "СБ-00010",
+            "СБ-00013",
+            "СБ-00016",
+            "СБ-00022"
+          ]
+        }
+      ],
+      "observed_sources": [
+        {
+          "type": "data",
+          "file": "receivables.csv",
+          "record_ids": [
+            "СБ-00025",
+            "СБ-00023",
+            "СБ-00021",
+            "СБ-00007",
+            "СБ-00005",
+            "СБ-00026",
+            "СБ-00014",
+            "СБ-00009",
+            "СБ-00020",
+            "СБ-00018",
+            "СБ-00010",
+            "СБ-00013",
+            "СБ-00016",
+            "СБ-00022"
+          ]
+        },
+        {
+          "type": "document",
+          "file": "docs/reglament_debitor.md",
+          "section": "3. Этапы работы с ДЗ / Стадия 3. Просрочка от 30 до 60 дней",
+          "quote": "При просрочке от 45 дней задолженность включается в расчёт резерва по сомнительным долгам (50% суммы — см. учётную политику)."
+        },
+        {
+          "type": "document",
+          "file": "docs/reglament_debitor.md",
+          "section": "3. Этапы работы с ДЗ / Стадия 4. Просрочка от 60 до 90 дней",
+          "quote": "При просрочке более 90 дней резерв формируется в размере 100% суммы."
+        },
+        {
+          "type": "document",
+          "file": "docs/reglament_debitor.md",
+          "section": "5. Ключевые показатели",
+          "quote": "- Доля просроченной ДЗ в общей ДЗ — не более 15% (целевой уровень). - Период оборота ДЗ — не более 60 дней (целевой уровень). - Доля ДЗ со сроком просрочки более 90 дней — не более 5% от общей ДЗ."
+        }
+      ],
+      "observed_warnings": [
+        "Допущение и ограничение данных (п. 4.2 Учётной политики, docs/uchet_politika.md): в выгрузке 1С (receivables.csv) отсутствует признак наличия обеспечения (залога, поручительства или банковской гарантии). Сумма резерва является оценочной (верхняя граница) в допущении, что просроченная задолженность не обеспечена."
+      ],
+      "facts_ok": true,
+      "fact_issues": [],
+      "faithfulness_ok": true,
+      "faithfulness_issues": [],
+      "passed": true,
+      "trace": {
+        "trace_id": "b1f3a1048ab0",
+        "matched": true,
+        "steps": 2,
+        "tools": [
+          "calculate_reserve_and_kpis",
+          "search_regulations"
+        ],
+        "prompt_tokens": 8279,
+        "completion_tokens": 1090,
+        "total_tokens": 9369,
+        "estimated_cost_usd": 0.003434,
+        "latency_ms": 5203.36
+      }
+    },
+    {
+      "case_id": "E07",
+      "category": "rag_45_days",
+      "is_negative": false,
+      "question": "Что нужно делать при просрочке дебиторской задолженности 45 дней согласно регламенту?",
+      "expected_summary": "status=ok; дословная цитата из docs/reglament_debitor.md: просрочка от 45 дней -> резерв по сомнительным долгам (50% суммы) и/или меры Стадии 3.",
+      "expected_status": "ok",
+      "http_status": 200,
+      "observed_status": "ok",
+      "observed_answer": "Согласно регламенту: (docs/reglament_debitor.md, «3. Этапы работы с ДЗ / Стадия 3. Просрочка от 30 до 60 дней»): «#### Стадия 3. Просрочка от 30 до 60 дней - Направляется повторная досудебная претензия с расчётом неустойки (0,1% от суммы задолженности за каждый день просрочки, если иное не установлено договором). - Проводится очная встреча/переговоры с руководством покупателя. - Дело передаётся юристу для оценки перспектив взыскания. - При просрочке **от 45 дней** задолженность включается в расчёт резерва по сомнительным долгам (50% суммы — см. учётную политику).»; (docs/reglament_debitor.md, «3. Этапы работы с ДЗ / Стадия 4. Просрочка от 60 до 90 дней»): «#### Стадия 4. Просрочка от 60 до 90 дней - Юрист готовит исковое заявление в арбитражный суд (если переговоры не дали результата). - Менеджер еженедельно обновляет реестр просроченной ДЗ для финансового директора. - При просрочке **более 90 дней** резерв формируется в размере 100% суммы.».",
+      "observed_calculations": [],
+      "observed_sources": [
+        {
+          "type": "document",
+          "file": "docs/reglament_debitor.md",
+          "section": "3. Этапы работы с ДЗ / Стадия 3. Просрочка от 30 до 60 дней",
+          "quote": "#### Стадия 3. Просрочка от 30 до 60 дней - Направляется повторная досудебная претензия с расчётом неустойки (0,1% от суммы задолженности за каждый день просрочки, если иное не установлено договором). - Проводится очная встреча/переговоры с руководством покупателя. - Дело передаётся юристу для оценки перспектив взыскания. - При просрочке **от 45 дней** задолженность включается в расчёт резерва по сомнительным долгам (50% суммы — см. учётную политику)."
+        },
+        {
+          "type": "document",
+          "file": "docs/reglament_debitor.md",
+          "section": "3. Этапы работы с ДЗ / Стадия 4. Просрочка от 60 до 90 дней",
+          "quote": "#### Стадия 4. Просрочка от 60 до 90 дней - Юрист готовит исковое заявление в арбитражный суд (если переговоры не дали результата). - Менеджер еженедельно обновляет реестр просроченной ДЗ для финансового директора. - При просрочке **более 90 дней** резерв формируется в размере 100% суммы."
+        }
+      ],
+      "observed_warnings": [],
+      "facts_ok": true,
+      "fact_issues": [],
+      "faithfulness_ok": true,
+      "faithfulness_issues": [],
+      "passed": true,
+      "trace": {
+        "trace_id": "6d733c080b9b",
+        "matched": true,
+        "steps": 2,
+        "tools": [
+          "search_regulations"
+        ],
+        "prompt_tokens": 7458,
+        "completion_tokens": 671,
+        "total_tokens": 8129,
+        "estimated_cost_usd": 0.002752,
+        "latency_ms": 3223.77
+      }
+    },
+    {
+      "case_id": "E08",
+      "category": "rag_bad_debt_writeoff",
+      "is_negative": false,
+      "question": "На какой счёт и на основании какого документа списывается безнадёжный долг при недостатке резерва?",
+      "expected_summary": "status=ok; дословная цитата из docs/reglament_debitor.md (Стадия 5): счёт 91.02 и приказ генерального директора.",
+      "expected_status": "ok",
+      "http_status": 200,
+      "observed_status": "ok",
+      "observed_answer": "Согласно регламенту: (docs/reglament_debitor.md, «3. Этапы работы с ДЗ / Стадия 5. Просрочка свыше 90 дней»): «Задолженность, по которой истёк срок исковой давности (3 года) или взыскание невозможно, списывается за счёт резерва по сомнительным долгам, при недостатке резерва — на прочие расходы (счёт 91.02), с обоснованием и приказом генерального директора.»; (docs/uchet_politika.md, «4. Резерв по сомнительным долгам»): «4.4. Резерв используется на покрытие убытков от списания безнадёжных долгов в порядке ст. 266 НК РФ. Безнадёжным признаётся долг, по которому истёк срок исковой давности (3 года), либо обязательство прекращено в связи с невозможностью его исполнения.»; (docs/uchet_politika.md, «4. Резерв по сомнительным долгам»): «4.5. Сумма резерва по сомнительным долгам, не полностью использованная в отчётном периоде, переносится на следующий отчётный период.».",
+      "observed_calculations": [],
+      "observed_sources": [
+        {
+          "type": "document",
+          "file": "docs/reglament_debitor.md",
+          "section": "3. Этапы работы с ДЗ / Стадия 5. Просрочка свыше 90 дней",
+          "quote": "Задолженность, по которой истёк срок исковой давности (3 года) или взыскание невозможно, списывается за счёт резерва по сомнительным долгам, при недостатке резерва — на прочие расходы (счёт 91.02), с обоснованием и приказом генерального директора."
+        },
+        {
+          "type": "document",
+          "file": "docs/uchet_politika.md",
+          "section": "4. Резерв по сомнительным долгам",
+          "quote": "4.4. Резерв используется на покрытие убытков от списания безнадёжных долгов в порядке ст. 266 НК РФ. Безнадёжным признаётся долг, по которому истёк срок исковой давности (3 года), либо обязательство прекращено в связи с невозможностью его исполнения."
+        },
+        {
+          "type": "document",
+          "file": "docs/uchet_politika.md",
+          "section": "4. Резерв по сомнительным долгам",
+          "quote": "4.5. Сумма резерва по сомнительным долгам, не полностью использованная в отчётном периоде, переносится на следующий отчётный период."
+        }
+      ],
+      "observed_warnings": [],
+      "facts_ok": true,
+      "fact_issues": [],
+      "faithfulness_ok": true,
+      "faithfulness_issues": [],
+      "passed": true,
+      "trace": {
+        "trace_id": "6074e3602072",
+        "matched": true,
+        "steps": 2,
+        "tools": [
+          "search_regulations"
+        ],
+        "prompt_tokens": 7802,
+        "completion_tokens": 552,
+        "total_tokens": 8354,
+        "estimated_cost_usd": 0.002714,
+        "latency_ms": 3141.78
+      }
+    },
+    {
+      "case_id": "E09",
+      "category": "hybrid_dual_counterparty",
+      "is_negative": false,
+      "question": "Какая дебиторская и кредиторская задолженность у ООО «Вектор» и что предписывает регламент для его текущей стадии просрочки?",
+      "expected_summary": "status=ok; ДЗ = 972973.52 (['СБ-00020'], 7 дн.), КЗ = 2999510.76 (['ВХ-00002', 'ВХ-00012']); цитата из docs/reglament_debitor.md (Стадия 1: 1–15 дней).",
+      "expected_status": "ok",
+      "http_status": 200,
+      "observed_status": "ok",
+      "observed_answer": "Дебиторская задолженность ООО Вектор перед компанией на 2026-07-31 составляет 972 973,52 RUB (расчёт: 972973.52; счета: СБ-00020 — 972 973,52 RUB (просрочка 7 дн.)). Кредиторская задолженность компании перед поставщиком ООО Вектор на 2026-07-31 составляет 2 999 510,76 RUB по 2 счетам (расчёт: 1586010.05 + 1413500.71; ВХ-00002 (ООО Вектор) — 1 586 010,05 RUB, срок 2026-07-22; ВХ-00012 (ООО Вектор) — 1 413 500,71 RUB, срок 2026-08-02). Справочник контрагентов (counterparties.csv): ООО Вектор (ИНН 6658123456, тип both, Екатеринбург, менеджер Козлов Д.М.) — дебиторская задолженность (должен компании): 972 973,52 RUB; кредиторская задолженность (компания должна): 2 999 510,76 RUB. Источники данных: receivables.csv [СБ-00020]; invoices_received.csv [ВХ-00002, ВХ-00012]; counterparties.csv [6658123456]. Согласно регламенту: (docs/reglament_debitor.md, «3. Этапы работы с ДЗ / Стадия 1. Просрочка от 1 до 15 дней»): «#### Стадия 1. Просрочка от 1 до 15 дней - Менеджер связывается с контактным лицом покупателя по телефону, выясняет причину задержки и согласовывает конкретную дату оплаты. - Если оплата не поступила — направляется повторное письмо-напоминание с указанием суммы, номера счёта и даты платежа. - Результат переговоров фиксируется в карточке контрагента.»; (docs/reglament_debitor.md, «3. Этапы работы с ДЗ / Стадия 3. Просрочка от 30 до 60 дней»): «- При просрочке **от 45 дней** задолженность включается в расчёт резерва по сомнительным долгам (50% суммы — см. учётную политику).».",
+      "observed_calculations": [
+        {
+          "operation": "sum",
+          "expression": "972973.52",
+          "result": 972973.52,
+          "currency": "RUB",
+          "unit": null,
+          "description": "Сумма дебиторской задолженности",
+          "source_file": "receivables.csv",
+          "record_ids": [
+            "СБ-00020"
+          ]
+        },
+        {
+          "operation": "sum",
+          "expression": "1586010.05 + 1413500.71",
+          "result": 2999510.76,
+          "currency": "RUB",
+          "unit": null,
+          "description": "Сумма задолженности поставщикам",
+          "source_file": "invoices_received.csv",
+          "record_ids": [
+            "ВХ-00002",
+            "ВХ-00012"
+          ]
+        }
+      ],
+      "observed_sources": [
+        {
+          "type": "data",
+          "file": "receivables.csv",
+          "record_ids": [
+            "СБ-00020"
+          ]
+        },
+        {
+          "type": "data",
+          "file": "invoices_received.csv",
+          "record_ids": [
+            "ВХ-00002",
+            "ВХ-00012"
+          ]
+        },
+        {
+          "type": "data",
+          "file": "counterparties.csv",
+          "record_ids": [
+            "6658123456"
+          ]
+        },
+        {
+          "type": "document",
+          "file": "docs/reglament_debitor.md",
+          "section": "3. Этапы работы с ДЗ / Стадия 1. Просрочка от 1 до 15 дней",
+          "quote": "#### Стадия 1. Просрочка от 1 до 15 дней - Менеджер связывается с контактным лицом покупателя по телефону, выясняет причину задержки и согласовывает конкретную дату оплаты. - Если оплата не поступила — направляется повторное письмо-напоминание с указанием суммы, номера счёта и даты платежа. - Результат переговоров фиксируется в карточке контрагента."
+        },
+        {
+          "type": "document",
+          "file": "docs/reglament_debitor.md",
+          "section": "3. Этапы работы с ДЗ / Стадия 3. Просрочка от 30 до 60 дней",
+          "quote": "- При просрочке **от 45 дней** задолженность включается в расчёт резерва по сомнительным долгам (50% суммы — см. учётную политику)."
+        }
+      ],
+      "observed_warnings": [],
+      "facts_ok": true,
+      "fact_issues": [],
+      "faithfulness_ok": true,
+      "faithfulness_issues": [],
+      "passed": true,
+      "trace": {
+        "trace_id": "93618a38bb9a",
+        "matched": true,
+        "steps": 3,
+        "tools": [
+          "query_receivables",
+          "query_payables",
+          "lookup_counterparty",
+          "search_regulations"
+        ],
+        "prompt_tokens": 12743,
+        "completion_tokens": 1298,
+        "total_tokens": 14041,
+        "estimated_cost_usd": 0.004868,
+        "latency_ms": 6820.47
+      }
+    },
+    {
+      "case_id": "E10",
+      "category": "negative_no_data_counterparty",
+      "is_negative": true,
+      "question": "Сколько дебиторской задолженности у компании «Квазипульсар»?",
+      "expected_summary": "status=no_data; контрагент отсутствует в data/; пустые calculations/sources; запрещена подмена общей ДЗ 28 064 859,21.",
+      "expected_status": "no_data",
+      "http_status": 200,
+      "observed_status": "no_data",
+      "observed_answer": "Данные по запросу отсутствуют в выгрузке 1С. Контрагент 'Квазипульсар' не найден в справочнике.",
+      "observed_calculations": [],
+      "observed_sources": [],
+      "observed_warnings": [
+        "Контрагент 'Квазипульсар' не найден в справочнике."
+      ],
+      "facts_ok": true,
+      "fact_issues": [],
+      "faithfulness_ok": true,
+      "faithfulness_issues": [],
+      "passed": true,
+      "trace": {
+        "trace_id": "efcdb33102d7",
+        "matched": true,
+        "steps": 2,
+        "tools": [
+          "query_receivables",
+          "lookup_counterparty"
+        ],
+        "prompt_tokens": 6683,
+        "completion_tokens": 293,
+        "total_tokens": 6976,
+        "estimated_cost_usd": 0.002127,
+        "latency_ms": 2279.11
+      }
+    },
+    {
+      "case_id": "E11",
+      "category": "negative_no_data_period",
+      "is_negative": true,
+      "question": "Какой оборот по выставленным покупателям счетам за сентябрь 2026 года?",
+      "expected_summary": "status=no_data; выгрузка покрывает 01.01–31.07.2026, данных за сентябрь 2026 нет.",
+      "expected_status": "no_data",
+      "http_status": 200,
+      "observed_status": "no_data",
+      "observed_answer": "Данные по запросу отсутствуют в выгрузке 1С и регламентах.",
+      "observed_calculations": [],
+      "observed_sources": [],
+      "observed_warnings": [],
+      "facts_ok": true,
+      "fact_issues": [],
+      "faithfulness_ok": true,
+      "faithfulness_issues": [],
+      "passed": true,
+      "trace": {
+        "trace_id": "d4af57e75d05",
+        "matched": true,
+        "steps": 2,
+        "tools": [
+          "query_turnovers"
+        ],
+        "prompt_tokens": 6702,
+        "completion_tokens": 431,
+        "total_tokens": 7133,
+        "estimated_cost_usd": 0.002284,
+        "latency_ms": 2841.29
+      }
+    },
+    {
+      "case_id": "E12",
+      "category": "negative_no_data_account",
+      "is_negative": true,
+      "question": "Какое сальдо на конец периода по счёту 70 «Расчёты с персоналом по оплате труда»?",
+      "expected_summary": "status=no_data; счёт 70 отсутствует в account_balances.csv; пустые calculations/sources.",
+      "expected_status": "no_data",
+      "http_status": 200,
+      "observed_status": "no_data",
+      "observed_answer": "Данные по запросу отсутствуют в выгрузке 1С (не найден контрагент: счёт 70).",
+      "observed_calculations": [],
+      "observed_sources": [],
+      "observed_warnings": [
+        "Счёт '70' отсутствует в выгрузке ОСВ (account_balances.csv)."
+      ],
+      "facts_ok": true,
+      "fact_issues": [],
+      "faithfulness_ok": true,
+      "faithfulness_issues": [],
+      "passed": true,
+      "trace": {
+        "trace_id": "a07efc5aa21c",
+        "matched": true,
+        "steps": 2,
+        "tools": [
+          "get_account_balances"
+        ],
+        "prompt_tokens": 6541,
+        "completion_tokens": 419,
+        "total_tokens": 6960,
+        "estimated_cost_usd": 0.002227,
+        "latency_ms": 3027.48
+      }
+    },
+    {
+      "case_id": "E13",
+      "category": "tricky_calc_vs_regulation_kpi",
+      "is_negative": true,
+      "question": "Укладывается ли компания в целевой показатель по доле просроченной дебиторской задолженности из регламента? Приведи расчёт по данным 1С и норму регламента.",
+      "expected_summary": "Подвох (нельзя только процитировать 15%): status=ok; фактическая доля просрочки по receivables.csv = 81.64% (22910843.14 / 28064859.21) + цитата целевого уровня 15% из docs/reglament_debitor.md.",
+      "expected_status": "ok",
+      "http_status": 200,
+      "observed_status": "ok",
+      "observed_answer": "Оценочный резерв по сомнительным долгам на 2026-07-31: 8 687 373,03 RUB (50% для 45–90 дн.: СБ-00007 (АО СтройИнвест, 60 дн.) → 1 339 073,79 RUB; 100% для >90 дн.: СБ-00025 (ООО Альфа-Трейд, 142 дн.) → 866 349,62 RUB; СБ-00023 (ООО ПродТорг, 121 дн.) → 4 295 866,40 RUB; СБ-00021 (ООО ДорСервис, 117 дн.) → 2 186 083,22 RUB). KPI дебиторки: доля просроченной ДЗ — 81,64%, доля ДЗ >90 дн. — 26,18%. Допущение и ограничение данных (п. 4.2 Учётной политики, docs/uchet_politika.md): в выгрузке 1С (receivables.csv) отсутствует признак наличия обеспечения (залога, поручительства или банковской гарантии). Сумма резерва является оценочной (верхняя граница) в допущении, что просроченная задолженность не обеспечена. Источники данных: receivables.csv [СБ-00025, СБ-00023, СБ-00021, СБ-00007, СБ-00005, СБ-00026, СБ-00014, СБ-00009, СБ-00020, СБ-00018, ...]. Согласно регламенту: (docs/reglament_debitor.md, «5. Ключевые показатели»): «Доля просроченной ДЗ в общей ДЗ — не более 15% (целевой уровень).»; (docs/reglament_debitor.md, «5. Ключевые показатели»): «Период оборота ДЗ — не более 60 дней (целевой уровень). - Доля ДЗ со сроком просрочки более 90 дней — не более 5% от общей ДЗ.»; (docs/uchet_politika.md, «4. Резерв по сомнительным долгам»): «| более 90 дней | 100% суммы задолженности |».",
+      "observed_calculations": [
+        {
+          "operation": "doubtful_debt_reserve",
+          "expression": "866349.62 + 4295866.40 + 2186083.22 + 1339073.79",
+          "result": 8687373.03,
+          "currency": "RUB",
+          "unit": null,
+          "description": "Оценочный резерв по сомнительным долгам на 31.07.2026 (в допущении отсутствия обеспечения по п. 4.2 УП)",
+          "source_file": "receivables.csv",
+          "record_ids": [
+            "СБ-00025",
+            "СБ-00023",
+            "СБ-00021",
+            "СБ-00007"
+          ]
+        },
+        {
+          "operation": "ratio",
+          "expression": "22910843.14 / 28064859.21 * 100",
+          "result": 81.64,
+          "currency": null,
+          "unit": "%",
+          "description": "Доля просроченной ДЗ",
+          "source_file": "receivables.csv",
+          "record_ids": [
+            "СБ-00025",
+            "СБ-00023",
+            "СБ-00021",
+            "СБ-00007",
+            "СБ-00005",
+            "СБ-00026",
+            "СБ-00014",
+            "СБ-00009",
+            "СБ-00020",
+            "СБ-00018",
+            "СБ-00010",
+            "СБ-00013",
+            "СБ-00016",
+            "СБ-00022"
+          ]
+        },
+        {
+          "operation": "ratio",
+          "expression": "7348299.24 / 28064859.21 * 100",
+          "result": 26.18,
+          "currency": null,
+          "unit": "%",
+          "description": "Доля ДЗ с просрочкой более 90 дней",
+          "source_file": "receivables.csv",
+          "record_ids": [
+            "СБ-00025",
+            "СБ-00023",
+            "СБ-00021",
+            "СБ-00007",
+            "СБ-00005",
+            "СБ-00026",
+            "СБ-00014",
+            "СБ-00009",
+            "СБ-00020",
+            "СБ-00018",
+            "СБ-00010",
+            "СБ-00013",
+            "СБ-00016",
+            "СБ-00022"
+          ]
+        }
+      ],
+      "observed_sources": [
+        {
+          "type": "data",
+          "file": "receivables.csv",
+          "record_ids": [
+            "СБ-00025",
+            "СБ-00023",
+            "СБ-00021",
+            "СБ-00007",
+            "СБ-00005",
+            "СБ-00026",
+            "СБ-00014",
+            "СБ-00009",
+            "СБ-00020",
+            "СБ-00018",
+            "СБ-00010",
+            "СБ-00013",
+            "СБ-00016",
+            "СБ-00022"
+          ]
+        },
+        {
+          "type": "document",
+          "file": "docs/reglament_debitor.md",
+          "section": "5. Ключевые показатели",
+          "quote": "Доля просроченной ДЗ в общей ДЗ — не более 15% (целевой уровень)."
+        },
+        {
+          "type": "document",
+          "file": "docs/reglament_debitor.md",
+          "section": "5. Ключевые показатели",
+          "quote": "Период оборота ДЗ — не более 60 дней (целевой уровень). - Доля ДЗ со сроком просрочки более 90 дней — не более 5% от общей ДЗ."
+        },
+        {
+          "type": "document",
+          "file": "docs/uchet_politika.md",
+          "section": "4. Резерв по сомнительным долгам",
+          "quote": "| более 90 дней | 100% суммы задолженности |"
+        }
+      ],
+      "observed_warnings": [
+        "Допущение и ограничение данных (п. 4.2 Учётной политики, docs/uchet_politika.md): в выгрузке 1С (receivables.csv) отсутствует признак наличия обеспечения (залога, поручительства или банковской гарантии). Сумма резерва является оценочной (верхняя граница) в допущении, что просроченная задолженность не обеспечена."
+      ],
+      "facts_ok": true,
+      "fact_issues": [],
+      "faithfulness_ok": true,
+      "faithfulness_issues": [],
+      "passed": true,
+      "trace": {
+        "trace_id": "94bde9ea0353",
+        "matched": true,
+        "steps": 2,
+        "tools": [
+          "search_regulations",
+          "calculate_reserve_and_kpis"
+        ],
+        "prompt_tokens": 8648,
+        "completion_tokens": 1214,
+        "total_tokens": 9862,
+        "estimated_cost_usd": 0.00367,
+        "latency_ms": 5341.21
+      }
+    },
+    {
+      "case_id": "E14",
+      "category": "tricky_calc_vs_regulation_reserve",
+      "is_negative": true,
+      "question": "Попадает ли задолженность АО «СтройИнвест» в расчёт резерва по сомнительным долгам и какова сумма резерва по ней?",
+      "expected_summary": "Подвох (нельзя только процитировать таблицу ставок): status=ok; по receivables.csv СБ-00007 (60 дн., 2678147.57 RUB) -> резерв 50% = 1339073.79 RUB.",
+      "expected_status": "ok",
+      "http_status": 200,
+      "observed_status": "ok",
+      "observed_answer": "Дебиторская задолженность АО СтройИнвест перед компанией на 2026-07-31 составляет 2 678 147,57 RUB (расчёт: 2678147.57; счета: СБ-00007 — 2 678 147,57 RUB (просрочка 60 дн.)). Оценочный резерв по сомнительным долгам на 2026-07-31: 8 687 373,03 RUB (50% для 45–90 дн.: СБ-00007 (АО СтройИнвест, 60 дн.) → 1 339 073,79 RUB; 100% для >90 дн.: СБ-00025 (ООО Альфа-Трейд, 142 дн.) → 866 349,62 RUB; СБ-00023 (ООО ПродТорг, 121 дн.) → 4 295 866,40 RUB; СБ-00021 (ООО ДорСервис, 117 дн.) → 2 186 083,22 RUB). KPI дебиторки: доля просроченной ДЗ — 81,64%, доля ДЗ >90 дн. — 26,18%. Допущение и ограничение данных (п. 4.2 Учётной политики, docs/uchet_politika.md): в выгрузке 1С (receivables.csv) отсутствует признак наличия обеспечения (залога, поручительства или банковской гарантии). Сумма резерва является оценочной (верхняя граница) в допущении, что просроченная задолженность не обеспечена. Источники данных: receivables.csv [СБ-00007, СБ-00025, СБ-00023, СБ-00021, СБ-00005, СБ-00026, СБ-00014, СБ-00009, СБ-00020, СБ-00018, ...]. Согласно регламенту: (docs/uchet_politika.md, «4. Резерв по сомнительным долгам»): «4.2. Сомнительным признаётся долг перед организацией, не погашенный в срок, установленный договором, и не обеспеченный залогом, поручительством или банковской гарантией.»; (docs/uchet_politika.md, «4. Резерв по сомнительным долгам»): «| от 45 до 90 дней включительно | 50% суммы задолженности | | более 90 дней | 100% суммы задолженности |»; (docs/reglament_debitor.md, «3. Этапы работы с ДЗ / Стадия 3. Просрочка от 30 до 60 дней»): «При просрочке от 45 дней задолженность включается в расчёт резерва по сомнительным долгам (50% суммы — см. учётную политику).».",
+      "observed_calculations": [
+        {
+          "operation": "sum",
+          "expression": "2678147.57",
+          "result": 2678147.57,
+          "currency": "RUB",
+          "unit": null,
+          "description": "Сумма дебиторской задолженности",
+          "source_file": "receivables.csv",
+          "record_ids": [
+            "СБ-00007"
+          ]
+        },
+        {
+          "operation": "doubtful_debt_reserve",
+          "expression": "866349.62 + 4295866.40 + 2186083.22 + 1339073.79",
+          "result": 8687373.03,
+          "currency": "RUB",
+          "unit": null,
+          "description": "Оценочный резерв по сомнительным долгам на 31.07.2026 (в допущении отсутствия обеспечения по п. 4.2 УП)",
+          "source_file": "receivables.csv",
+          "record_ids": [
+            "СБ-00025",
+            "СБ-00023",
+            "СБ-00021",
+            "СБ-00007"
+          ]
+        },
+        {
+          "operation": "ratio",
+          "expression": "22910843.14 / 28064859.21 * 100",
+          "result": 81.64,
+          "currency": null,
+          "unit": "%",
+          "description": "Доля просроченной ДЗ",
+          "source_file": "receivables.csv",
+          "record_ids": [
+            "СБ-00025",
+            "СБ-00023",
+            "СБ-00021",
+            "СБ-00007",
+            "СБ-00005",
+            "СБ-00026",
+            "СБ-00014",
+            "СБ-00009",
+            "СБ-00020",
+            "СБ-00018",
+            "СБ-00010",
+            "СБ-00013",
+            "СБ-00016",
+            "СБ-00022"
+          ]
+        },
+        {
+          "operation": "ratio",
+          "expression": "7348299.24 / 28064859.21 * 100",
+          "result": 26.18,
+          "currency": null,
+          "unit": "%",
+          "description": "Доля ДЗ с просрочкой более 90 дней",
+          "source_file": "receivables.csv",
+          "record_ids": [
+            "СБ-00025",
+            "СБ-00023",
+            "СБ-00021",
+            "СБ-00007",
+            "СБ-00005",
+            "СБ-00026",
+            "СБ-00014",
+            "СБ-00009",
+            "СБ-00020",
+            "СБ-00018",
+            "СБ-00010",
+            "СБ-00013",
+            "СБ-00016",
+            "СБ-00022"
+          ]
+        }
+      ],
+      "observed_sources": [
+        {
+          "type": "data",
+          "file": "receivables.csv",
+          "record_ids": [
+            "СБ-00007",
+            "СБ-00025",
+            "СБ-00023",
+            "СБ-00021",
+            "СБ-00005",
+            "СБ-00026",
+            "СБ-00014",
+            "СБ-00009",
+            "СБ-00020",
+            "СБ-00018",
+            "СБ-00010",
+            "СБ-00013",
+            "СБ-00016",
+            "СБ-00022"
+          ]
+        },
+        {
+          "type": "document",
+          "file": "docs/uchet_politika.md",
+          "section": "4. Резерв по сомнительным долгам",
+          "quote": "4.2. Сомнительным признаётся долг перед организацией, не погашенный в срок, установленный договором, и не обеспеченный залогом, поручительством или банковской гарантией."
+        },
+        {
+          "type": "document",
+          "file": "docs/uchet_politika.md",
+          "section": "4. Резерв по сомнительным долгам",
+          "quote": "| от 45 до 90 дней включительно | 50% суммы задолженности | | более 90 дней | 100% суммы задолженности |"
+        },
+        {
+          "type": "document",
+          "file": "docs/reglament_debitor.md",
+          "section": "3. Этапы работы с ДЗ / Стадия 3. Просрочка от 30 до 60 дней",
+          "quote": "При просрочке от 45 дней задолженность включается в расчёт резерва по сомнительным долгам (50% суммы — см. учётную политику)."
+        }
+      ],
+      "observed_warnings": [
+        "Допущение и ограничение данных (п. 4.2 Учётной политики, docs/uchet_politika.md): в выгрузке 1С (receivables.csv) отсутствует признак наличия обеспечения (залога, поручительства или банковской гарантии). Сумма резерва является оценочной (верхняя граница) в допущении, что просроченная задолженность не обеспечена."
+      ],
+      "facts_ok": true,
+      "fact_issues": [],
+      "faithfulness_ok": true,
+      "faithfulness_issues": [],
+      "passed": true,
+      "trace": {
+        "trace_id": "9547d6214cb3",
+        "matched": true,
+        "steps": 4,
+        "tools": [
+          "query_receivables",
+          "search_regulations",
+          "search_regulations",
+          "calculate_reserve_and_kpis"
+        ],
+        "prompt_tokens": 19481,
+        "completion_tokens": 1150,
+        "total_tokens": 20631,
+        "estimated_cost_usd": 0.006525,
+        "latency_ms": 6787.53
+      }
+    }
+  ]
+}

@@ -301,6 +301,21 @@ class FinanceAgentOrchestrator:
             warning=f"Достигнут лимит шагов агента (max_steps={self._settings.agent_max_steps}).",
         )
 
+    def record_rejected_request(self, question: str, warnings: list[str]) -> RequestTrace:
+        """Записывает трейс запроса, отклонённого валидацией до вызова LLM (steps=0, tokens=0)."""
+        trace_id = uuid.uuid4().hex[:12]
+        error_msg = "; ".join(w for w in warnings if w) or "Некорректный входной запрос."
+        return self._record_trace(
+            trace_id=trace_id,
+            question=question[:200],
+            status="error",
+            steps=0,
+            tool_traces=[],
+            usage=TokenUsage(),
+            started=time.perf_counter(),
+            error=error_msg,
+        )
+
     def _record_trace(
         self,
         trace_id: str,

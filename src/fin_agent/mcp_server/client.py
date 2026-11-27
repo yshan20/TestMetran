@@ -137,6 +137,30 @@ class MCPDebtSnapshotTool(BaseTool):
             "debt_snapshot",
             {"counterparty": subj} if subj else {},
         )
+        if payload.get("ambiguous"):
+            msg = str(
+                payload.get(
+                    "message",
+                    f"Запрос '{subj}' неоднозначен; уточните наименование или ИНН.",
+                )
+            )
+            cand_inns = [str(x) for x in payload.get("candidate_inns", []) if x]
+            cand_sources = (
+                [DataSource(file="counterparties.csv", record_ids=cand_inns)]
+                if cand_inns
+                else []
+            )
+            return ToolExecutionResult(
+                tool_name=self.name,
+                ok=True,
+                has_data=True,
+                payload=payload,
+                calculations=[],
+                sources=cand_sources,
+                warnings=[msg],
+                subject_query=subj,
+            )
+
         if not payload.get("found"):
             msg = str(payload.get("message", f"Контрагент '{subj}' не найден."))
             return ToolExecutionResult(
@@ -196,12 +220,17 @@ class MCPDebtSnapshotTool(BaseTool):
             total_dz = round_money(Decimal(str(payload["total_receivables"])))
             overdue_dz = round_money(Decimal(str(payload["overdue_receivables"])))
             total_kz = round_money(Decimal(str(payload["total_payables"])))
+            overdue_kz = round_money(Decimal(str(payload.get("overdue_payables", 0))))
             reserve = round_money(Decimal(str(payload["estimated_reserve"])))
+            overdue_rec_ids = list(payload.get("overdue_receivable_record_ids", []))
+            overdue_pay_ids = list(payload.get("overdue_payable_record_ids", []))
             calcs.extend(
                 [
                     Calculation(
                         operation="mcp_total_receivables",
-                        expression=f"{total_dz:.2f}",
+                        expression=str(
+                            payload.get("total_receivables_expression", f"{total_dz:.2f}")
+                        ),
                         result=total_dz,
                         currency="RUB",
                         description="Общая ДЗ на 31.07.2026 (MCP debt_snapshot)",
@@ -210,21 +239,36 @@ class MCPDebtSnapshotTool(BaseTool):
                     ),
                     Calculation(
                         operation="mcp_overdue_receivables",
-                        expression=f"{overdue_dz:.2f}",
+                        expression=str(
+                            payload.get("overdue_receivables_expression", f"{overdue_dz:.2f}")
+                        ),
                         result=overdue_dz,
                         currency="RUB",
                         description="Просроченная ДЗ на 31.07.2026 (MCP debt_snapshot)",
                         source_file="receivables.csv",
-                        record_ids=list(payload.get("receivable_record_ids", [])),
+                        record_ids=overdue_rec_ids,
                     ),
                     Calculation(
                         operation="mcp_total_payables",
-                        expression=f"{total_kz:.2f}",
+                        expression=str(
+                            payload.get("total_payables_expression", f"{total_kz:.2f}")
+                        ),
                         result=total_kz,
                         currency="RUB",
                         description="Общая КЗ поставщикам на 31.07.2026 (MCP debt_snapshot)",
                         source_file="invoices_received.csv",
                         record_ids=list(payload.get("payable_record_ids", [])),
+                    ),
+                    Calculation(
+                        operation="mcp_overdue_payables",
+                        expression=str(
+                            payload.get("overdue_payables_expression", f"{overdue_kz:.2f}")
+                        ),
+                        result=overdue_kz,
+                        currency="RUB",
+                        description="Просроченная КЗ поставщикам на 31.07.2026 (MCP debt_snapshot)",
+                        source_file="invoices_received.csv",
+                        record_ids=overdue_pay_ids,
                     ),
                     Calculation(
                         operation="mcp_estimated_reserve",
