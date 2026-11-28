@@ -38,11 +38,21 @@ class MCPStdioClient:
         self._cwd = str(cwd) if cwd else None
         self._timeout = timeout_seconds
 
+    SENSITIVE_ENV_MARKERS = ("API_KEY", "SECRET", "TOKEN", "PASSWORD")
+
+    def _safe_env(self) -> dict[str, str]:
+        """Исключает LLM-ключи и секреты из окружения дочернего MCP-процесса."""
+        return {
+            k: v
+            for k, v in os.environ.items()
+            if not any(marker in k.upper() for marker in self.SENSITIVE_ENV_MARKERS)
+        }
+
     def _params(self) -> StdioServerParameters:
         return StdioServerParameters(
             command=self._command,
             args=self._args,
-            env=dict(os.environ),
+            env=self._safe_env(),
             cwd=self._cwd,
         )
 

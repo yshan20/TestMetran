@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from fin_agent.data_layer.repository import validate_date_range, validate_iso_date
 from fin_agent.interfaces import FinanceRepositoryProtocol, ToolExecutionResult
 from fin_agent.schemas import Calculation, DataSource
 from fin_agent.tools.base import BaseTool
@@ -14,6 +15,8 @@ from fin_agent.tools.base import BaseTool
 
 
 class ReceivablesArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     counterparty: str | None = Field(default=None, description="Покупатель (имя или ИНН)")
     status: Literal["current", "overdue"] | None = Field(default=None)
     min_overdue_days: int | None = Field(default=None, ge=0)
@@ -49,6 +52,22 @@ class QueryReceivablesTool(BaseTool):
             limit=args.limit,
         )
         subj = (args.counterparty or "").strip() or None
+        if res.get("ambiguous"):
+            cand_inns = [str(x) for x in res.get("candidate_inns", []) if x]
+            return ToolExecutionResult(
+                tool_name=self.name,
+                ok=True,
+                has_data=True,
+                payload=res,
+                calculations=[],
+                sources=(
+                    [DataSource(file="counterparties.csv", record_ids=cand_inns)]
+                    if cand_inns
+                    else []
+                ),
+                warnings=[res["message"]],
+                subject_query=subj,
+            )
         if not res["found"]:
             return ToolExecutionResult(
                 tool_name=self.name,
@@ -107,6 +126,8 @@ class QueryReceivablesTool(BaseTool):
 
 
 class PayablesArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     counterparty: str | None = Field(default=None, description="Поставщик (имя или ИНН)")
     status: Literal["pending", "overdue", "paid"] | None = Field(default=None)
     due_from: str | None = Field(default=None, description="Срок оплаты с YYYY-MM-DD")
@@ -116,6 +137,18 @@ class PayablesArgs(BaseModel):
     group_by: Literal["counterparty", "status"] | None = Field(default=None)
     top_n: int | None = Field(default=None, ge=1, le=50)
     limit: int = Field(default=50, ge=1, le=100, description="Лимит строк детализации")
+
+    @field_validator("due_from", "due_to", "date_from", "date_to")
+    @classmethod
+    def check_iso_dates(cls, value: str | None, info: object) -> str | None:
+        field_name = getattr(info, "field_name", "date")
+        return validate_iso_date(value, field_name)
+
+    @model_validator(mode="after")
+    def check_ranges(self) -> PayablesArgs:
+        validate_date_range(self.due_from, self.due_to, "due_from", "due_to")
+        validate_date_range(self.date_from, self.date_to, "date_from", "date_to")
+        return self
 
 
 class QueryPayablesTool(BaseTool):
@@ -142,6 +175,22 @@ class QueryPayablesTool(BaseTool):
             limit=args.limit,
         )
         subj = (args.counterparty or "").strip() or None
+        if res.get("ambiguous"):
+            cand_inns = [str(x) for x in res.get("candidate_inns", []) if x]
+            return ToolExecutionResult(
+                tool_name=self.name,
+                ok=True,
+                has_data=True,
+                payload=res,
+                calculations=[],
+                sources=(
+                    [DataSource(file="counterparties.csv", record_ids=cand_inns)]
+                    if cand_inns
+                    else []
+                ),
+                warnings=[res["message"]],
+                subject_query=subj,
+            )
         if not res["found"]:
             return ToolExecutionResult(
                 tool_name=self.name,
@@ -153,6 +202,7 @@ class QueryPayablesTool(BaseTool):
             )
 
         calcs: list[Calculation] = []
+        is_paid = res.get("amount_field") == "paid"
         if res["grouped"] is not None:
             label_key = args.group_by or "group"
             for grp in res["grouped"]:
@@ -162,7 +212,11 @@ class QueryPayablesTool(BaseTool):
                         expression=grp["expression"],
                         result=grp["total"],
                         currency="RUB",
-                        description=f"КЗ поставщику ({grp[label_key]})",
+                        description=(
+                            f"Оплачено поставщику ({grp[label_key]})"
+                            if is_paid
+                            else f"КЗ поставщику ({grp[label_key]})"
+                        ),
                         source_file=res["file"],
                         record_ids=list(grp["record_ids"]),
                     )
@@ -174,7 +228,11 @@ class QueryPayablesTool(BaseTool):
                     expression=res["expression"],
                     result=res["total"],
                     currency="RUB",
-                    description="Сумма задолженности поставщикам",
+                    description=(
+                        "Сумма оплаченных счетов поставщикам"
+                        if is_paid
+                        else "Сумма задолженности поставщикам"
+                    ),
                     source_file=res["file"],
                     record_ids=list(res["record_ids"]),
                 )
@@ -200,6 +258,8 @@ class QueryPayablesTool(BaseTool):
 
 
 class TurnoversArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     flow: Literal["62_dt_issued", "62_ct_payments", "60_ct_received", "60_dt_payments"] = Field(
         ...,
         description="62_dt_issued, 62_ct_payments, 60_ct_received или 60_dt_payments",
@@ -209,6 +269,17 @@ class TurnoversArgs(BaseModel):
     counterparty: str | None = Field(default=None)
     status: Literal["paid", "pending", "overdue"] | None = Field(default=None)
     limit: int = Field(default=50, ge=1, le=100)
+
+    @field_validator("date_from", "date_to")
+    @classmethod
+    def check_iso_dates(cls, value: str | None, info: object) -> str | None:
+        field_name = getattr(info, "field_name", "date")
+        return validate_iso_date(value, field_name)
+
+    @model_validator(mode="after")
+    def check_ranges(self) -> TurnoversArgs:
+        validate_date_range(self.date_from, self.date_to, "date_from", "date_to")
+        return self
 
 
 class QueryTurnoversTool(BaseTool):
@@ -232,6 +303,22 @@ class QueryTurnoversTool(BaseTool):
             limit=args.limit,
         )
         subj = (args.counterparty or "").strip() or None
+        if res.get("ambiguous"):
+            cand_inns = [str(x) for x in res.get("candidate_inns", []) if x]
+            return ToolExecutionResult(
+                tool_name=self.name,
+                ok=True,
+                has_data=True,
+                payload=res,
+                calculations=[],
+                sources=(
+                    [DataSource(file="counterparties.csv", record_ids=cand_inns)]
+                    if cand_inns
+                    else []
+                ),
+                warnings=[res["message"]],
+                subject_query=subj,
+            )
         if not res["found"]:
             return ToolExecutionResult(
                 tool_name=self.name,
@@ -273,6 +360,8 @@ class QueryTurnoversTool(BaseTool):
 
 
 class AccountBalancesArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     account: str | None = Field(default=None, description="Счёт: 51, 50, 60.01, 62.01, 68.02 и др.")
 
 
@@ -315,6 +404,8 @@ class GetAccountBalancesTool(BaseTool):
 
 
 class CounterpartyArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     query: str | None = Field(default=None, description="Имя или ИНН")
     cp_type: Literal["buyer", "supplier", "both"] | None = Field(default=None)
     region: str | None = Field(default=None)
@@ -358,7 +449,7 @@ class LookupCounterpartyTool(BaseTool):
 
 
 class ReserveArgs(BaseModel):
-    pass
+    model_config = ConfigDict(extra="forbid")
 
 
 class CalculateReserveAndKPIsTool(BaseTool):

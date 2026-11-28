@@ -139,14 +139,20 @@ class PaymentDraftDocument(BaseModel):
 
 
 class PaymentDraftStore:
-    """Потокобезопасное in-memory хранилище черновиков (без записи в `data/` и SQLite)."""
+    """Потокобезопасное in-memory хранилище черновиков с ограничением размера (без записи в БД)."""
 
-    def __init__(self) -> None:
+    def __init__(self, max_entries: int = 500) -> None:
         self._lock = threading.RLock()
+        self._max_entries = max(1, int(max_entries))
         self._drafts: dict[str, PaymentDraftDocument] = {}
 
     def save(self, draft: PaymentDraftDocument) -> None:
         with self._lock:
+            if draft.draft_id in self._drafts:
+                del self._drafts[draft.draft_id]
+            while len(self._drafts) >= self._max_entries:
+                oldest_key = next(iter(self._drafts))
+                del self._drafts[oldest_key]
             self._drafts[draft.draft_id] = draft
 
     def get(self, draft_id: str) -> PaymentDraftDocument | None:

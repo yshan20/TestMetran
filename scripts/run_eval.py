@@ -115,6 +115,7 @@ class IndependentGroundTruth:
     row_amounts: dict[str, dict[str, set[Decimal]]]
     row_primary_amount: dict[str, dict[str, Decimal]]
     row_remaining_amount: dict[str, dict[str, Decimal]]
+    row_paid_amount: dict[str, dict[str, Decimal]]
     csv_totals: set[Decimal]
     metrics: dict[str, Any]
 
@@ -124,6 +125,7 @@ def compute_independent_ground_truth(data_dir: Path, docs_dir: Path) -> Independ
     receivables = _read_csv_rows(data_dir / "receivables.csv")
     issued = _read_csv_rows(data_dir / "invoices_issued.csv")
     received = _read_csv_rows(data_dir / "invoices_received.csv")
+    payments = _read_csv_rows(data_dir / "payments.csv")
     counterparties = _read_csv_rows(data_dir / "counterparties.csv")
     balances = _read_csv_rows(data_dir / "account_balances.csv")
 
@@ -131,6 +133,7 @@ def compute_independent_ground_truth(data_dir: Path, docs_dir: Path) -> Independ
         "receivables.csv": {r["invoice"].strip() for r in receivables},
         "invoices_issued.csv": {r["number"].strip() for r in issued},
         "invoices_received.csv": {r["number"].strip() for r in received},
+        "payments.csv": {r["number"].strip() for r in payments},
         "counterparties.csv": {r["inn"].strip() for r in counterparties},
         "account_balances.csv": {r["account"].strip() for r in balances},
     }
@@ -154,6 +157,9 @@ def compute_independent_ground_truth(data_dir: Path, docs_dir: Path) -> Independ
                 _q2(Decimal(r["amount"]) - Decimal(r["paid"])),
             }
             for r in received
+        },
+        "payments.csv": {
+            r["number"].strip(): {_q2(Decimal(r["amount"]))} for r in payments
         },
         "account_balances.csv": {
             r["account"].strip(): {
@@ -306,6 +312,9 @@ def compute_independent_ground_truth(data_dir: Path, docs_dir: Path) -> Independ
         "invoices_received.csv": {
             r["number"].strip(): _q2(Decimal(r["amount"])) for r in received
         },
+        "payments.csv": {
+            r["number"].strip(): _q2(Decimal(r["amount"])) for r in payments
+        },
     }
     row_remaining_amount: dict[str, dict[str, Decimal]] = {
         "invoices_received.csv": {
@@ -315,6 +324,14 @@ def compute_independent_ground_truth(data_dir: Path, docs_dir: Path) -> Independ
             r["number"].strip(): _q2(Decimal(r["amount"]) - Decimal(r["paid"])) for r in issued
         },
     }
+    row_paid_amount: dict[str, dict[str, Decimal]] = {
+        "invoices_received.csv": {
+            r["number"].strip(): _q2(Decimal(r["paid"])) for r in received
+        },
+        "invoices_issued.csv": {
+            r["number"].strip(): _q2(Decimal(r["paid"])) for r in issued
+        },
+    }
 
     return IndependentGroundTruth(
         valid_ids=valid_ids,
@@ -322,6 +339,7 @@ def compute_independent_ground_truth(data_dir: Path, docs_dir: Path) -> Independ
         row_amounts=row_amounts,
         row_primary_amount=row_primary_amount,
         row_remaining_amount=row_remaining_amount,
+        row_paid_amount=row_paid_amount,
         csv_totals=csv_totals,
         metrics={
             "romashka_total": romashka_total,
@@ -411,6 +429,7 @@ def build_eval_cases(gt: IndependentGroundTruth) -> list[EvalCase]:
             expected_numbers=[m["aug_payables_total"]],
             expected_record_ids=list(m["aug_payables_ids"]),
             expected_answer_terms=["СветТех", "Вектор"],
+            forbidden_substrings=["ВХ-00001", "ВХ-00002", "ВХ-00008", "ВХ-00016"],
         ),
         EvalCase(
             case_id="E04",
@@ -822,7 +841,9 @@ def evaluate_case(
         op = str(calc.get("operation", ""))
         if op in ("sum", "group_sum") and cfile in gt.row_primary_amount and rids:
             desc_cf = str(calc.get("description", "")).casefold()
-            if cfile == "invoices_received.csv" and "оборот" not in desc_cf:
+            if cfile == "invoices_received.csv" and "оплачен" in desc_cf:
+                field_map = gt.row_paid_amount["invoices_received.csv"]
+            elif cfile == "invoices_received.csv" and "оборот" not in desc_cf:
                 field_map = gt.row_remaining_amount["invoices_received.csv"]
             else:
                 field_map = gt.row_primary_amount[cfile]

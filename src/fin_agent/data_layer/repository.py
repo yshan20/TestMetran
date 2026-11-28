@@ -20,6 +20,29 @@ from fin_agent.data_layer.money import build_sum_expression, round_money, sum_mo
 
 LEGAL_PREFIX_RE = re.compile(r"^(ооо|ао|пао|зао|ип)\s+", re.IGNORECASE)
 QUOTE_CHARS_RE = re.compile(r'[«»"\'`„“]')
+ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def validate_iso_date(value: str | None, field_name: str) -> str | None:
+    """Строго проверяет формат даты YYYY-MM-DD (защита от неверного лексикографического фильтра)."""
+    if value is None:
+        return None
+    cleaned = value.strip()
+    if not ISO_DATE_RE.match(cleaned):
+        raise ValueError(
+            f"Параметр '{field_name}' должен быть датой в формате YYYY-MM-DD, получено: {value!r}."
+        )
+    date.fromisoformat(cleaned)
+    return cleaned
+
+
+def validate_date_range(
+    start: str | None, end: str | None, start_name: str, end_name: str
+) -> None:
+    if start and end and start > end:
+        raise ValueError(
+            f"Некорректный диапазон дат: '{start_name}' ({start}) позже '{end_name}' ({end})."
+        )
 
 RESERVE_COLLATERAL_LIMITATION = (
     "Допущение и ограничение данных (п. 4.2 Учётной политики, docs/uchet_politika.md): "
@@ -143,6 +166,45 @@ class SqliteFinanceRepository:
             return [], [], False
         return [m["name"] for m in matches], matches, True
 
+    @staticmethod
+    def _ambiguous_counterparty_result(
+        counterparty: str,
+        matches: list[dict[str, Any]],
+        file_name: str,
+    ) -> dict[str, Any]:
+        candidates = [
+            {
+                "name": c["name"],
+                "inn": c["inn"],
+                "type": c["type"],
+                "region": c["region"],
+                "manager": c["manager"],
+            }
+            for c in matches
+        ]
+        cand_desc = ", ".join(f"{c['name']} (ИНН {c['inn']})" for c in matches)
+        return {
+            "found": False,
+            "ambiguous": True,
+            "counterparty_query": counterparty,
+            "candidates": candidates,
+            "candidate_inns": [c["inn"] for c in matches],
+            "message": (
+                f"Запрос '{counterparty}' неоднозначен: найдено {len(matches)} "
+                f"контрагента ({cand_desc}). Уточните полное наименование или ИНН."
+            ),
+            "count": 0,
+            "returned_count": 0,
+            "truncated": False,
+            "records": [],
+            "total": Decimal("0.00"),
+            "grand_total": Decimal("0.00"),
+            "expression": "0.00",
+            "grouped": None,
+            "record_ids": [c["inn"] for c in matches],
+            "file": file_name,
+        }
+
     def query_receivables(
         self,
         counterparty: str | None = None,
@@ -172,6 +234,10 @@ class SqliteFinanceRepository:
                 "record_ids": [],
                 "file": "receivables.csv",
             }
+        if counterparty and len(matched_cps) > 1:
+            return self._ambiguous_counterparty_result(
+                counterparty, matched_cps, "receivables.csv"
+            )
 
         clauses: list[str] = ["1=1"]
         params: list[Any] = []
@@ -317,9 +383,15 @@ class SqliteFinanceRepository:
                 "record_ids": [],
                 "file": "invoices_received.csv",
             }
+        if counterparty and len(matched_cps) > 1:
+            return self._ambiguous_counterparty_result(
+                counterparty, matched_cps, "invoices_received.csv"
+            )
 
         clauses: list[str] = ["remaining_num > 0"]
         params: list[Any] = []
+        amount_field = "remaining"
+        order_col = "remaining_num"
 
         if names:
             placeholders = ",".join("?" for _ in names)
@@ -328,8 +400,17 @@ class SqliteFinanceRepository:
         if status in ("pending", "overdue", "paid"):
             if status == "paid":
                 clauses = [c for c in clauses if c != "remaining_num > 0"]
+                amount_field = "paid"
+                order_col = "paid_num"
             clauses.append("status = ?")
             params.append(status)
+        due_from = validate_iso_date(due_from, "due_from")
+        due_to = validate_iso_date(due_to, "due_to")
+        date_from = validate_iso_date(date_from, "date_from")
+        date_to = validate_iso_date(date_to, "date_to")
+        validate_date_range(due_from, due_to, "due_from", "due_to")
+        validate_date_range(date_from, date_to, "date_from", "date_to")
+
         if due_from:
             clauses.append("due_date >= ?")
             params.append(due_from)
@@ -348,7 +429,7 @@ class SqliteFinanceRepository:
                    term_days, due_date, status, overdue_days
             FROM invoices_received
             WHERE {' AND '.join(clauses)}
-            ORDER BY remaining_num DESC, number ASC
+            ORDER BY {order_col} DESC, number ASC
             LIMIT ?
         """
         params.append(self.MAX_SCAN_ROWS)
@@ -370,10 +451,10 @@ class SqliteFinanceRepository:
             for r in rows
         ]
 
-        all_remainings = [rec["remaining"] for rec in all_records]
-        grand_total = sum_money(all_remainings)
+        all_values = [rec[amount_field] for rec in all_records]
+        grand_total = sum_money(all_values)
         total = grand_total
-        expression = build_sum_expression(all_remainings)
+        expression = build_sum_expression(all_values)
         record_ids = [rec["number"] for rec in all_records]
         scoped_records = all_records
 
@@ -383,7 +464,7 @@ class SqliteFinanceRepository:
             bucket_ids: dict[str, list[str]] = defaultdict(list)
             for rec in all_records:
                 key = str(rec[group_by])
-                bucket_vals[key].append(rec["remaining"])
+                bucket_vals[key].append(rec[amount_field])
                 bucket_ids[key].append(rec["number"])
             grouped = [
                 {
@@ -410,6 +491,7 @@ class SqliteFinanceRepository:
         return {
             "found": True,
             "reporting_date": self._reporting_date.isoformat(),
+            "amount_field": amount_field,
             "matched_counterparties": [m["name"] for m in matched_cps],
             "count": len(scoped_records),
             "total_count": len(all_records),
@@ -449,6 +531,14 @@ class SqliteFinanceRepository:
                 "record_ids": [],
                 "file": "invoices_issued.csv",
             }
+        if counterparty and len(matched_cps) > 1:
+            return self._ambiguous_counterparty_result(
+                counterparty, matched_cps, "counterparties.csv"
+            )
+
+        date_from = validate_iso_date(date_from, "date_from")
+        date_to = validate_iso_date(date_to, "date_to")
+        validate_date_range(date_from, date_to, "date_from", "date_to")
 
         clauses: list[str] = ["1=1"]
         params: list[Any] = []
@@ -912,22 +1002,38 @@ class SqliteFinanceRepository:
         }
 
     def get_overdue_registry(self, min_overdue_days: int = 1) -> dict[str, Any]:
-        """Реестр просроченной ДЗ по стадиям регламента с неустойкой 0,1%/день (>=30 дн.)."""
-        rec = self.query_receivables(status="overdue", min_overdue_days=min_overdue_days)
+        """Реестр просроченной ДЗ по стадиям регламента с неустойкой 0,1%/день (>=30 дн.).
+
+        Сканирует полную выборку просроченных счетов (без усечения detail limit=50),
+        чтобы `items`, `by_stage` и `total_estimated_penalty` всегда сходились с `total_overdue`.
+        """
+        rows = self._fetchall(
+            """
+            SELECT r.invoice, r.counterparty, r.amount_text, r.overdue_days, c.manager
+            FROM receivables r
+            LEFT JOIN counterparties c ON c.name = r.counterparty
+            WHERE r.status = 'overdue' AND r.overdue_days >= ?
+            ORDER BY r.amount_num DESC, r.invoice ASC
+            LIMIT ?
+            """,
+            (int(min_overdue_days), self.MAX_SCAN_ROWS),
+        )
         stage_defs = [
             ("Стадия 1 (1–15 дн.)", 1, 15),
-            ("Стадия 2 (16–30 дн.)", 16, 30),
-            ("Стадия 3 (31–60 дн.)", 31, 60),
+            ("Стадия 2 (16–29 дн.)", 16, 29),
+            ("Стадия 3 (30–60 дн.)", 30, 60),
             ("Стадия 4 (61–90 дн.)", 61, 90),
             ("Стадия 5 (> 90 дн.)", 91, 10_000),
         ]
         items: list[dict[str, Any]] = []
+        overdue_amounts: list[Decimal] = []
         penalties: list[Decimal] = []
         stage_totals: dict[str, Decimal] = {name: Decimal("0.00") for name, _, _ in stage_defs}
 
-        for r in rec["records"]:
+        for r in rows:
             days = int(r["overdue_days"])
-            amt = r["amount"]
+            amt = round_money(to_decimal(r["amount_text"]))
+            overdue_amounts.append(amt)
             stage_name = "Стадия 5 (> 90 дн.)"
             for name, lo, hi in stage_defs:
                 if lo <= days <= hi:
@@ -958,12 +1064,12 @@ class SqliteFinanceRepository:
             "reporting_date": self._reporting_date.isoformat(),
             "min_overdue_days": min_overdue_days,
             "count": len(items),
-            "total_overdue": rec["total"],
-            "overdue_expression": rec["expression"],
+            "total_overdue": sum_money(overdue_amounts),
+            "overdue_expression": build_sum_expression(overdue_amounts),
             "total_estimated_penalty": sum_money(penalties),
             "penalty_expression": build_sum_expression(penalties),
             "by_stage": {k: v for k, v in stage_totals.items() if v > 0},
             "items": items,
-            "record_ids": rec["record_ids"],
+            "record_ids": [it["invoice"] for it in items],
             "file": "receivables.csv",
         }

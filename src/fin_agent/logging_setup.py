@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 from pathlib import Path
 
 from fin_agent.schemas import RequestTrace
@@ -16,11 +17,12 @@ def setup_logging(level: str = "INFO") -> None:
 
 
 class TraceWriter:
-    """Записывает структурированную трассу каждого запроса в JSONL."""
+    """Потокобезопасно записывает структурированную трассу каждого запроса в JSONL."""
 
     def __init__(self, path: Path | None) -> None:
         self._path = path
         self._logger = logging.getLogger("fin_agent.trace")
+        self._lock = threading.Lock()
 
     def record(self, trace: RequestTrace) -> None:
         self._logger.info(
@@ -36,8 +38,9 @@ class TraceWriter:
         if self._path is None:
             return
         try:
-            self._path.parent.mkdir(parents=True, exist_ok=True)
-            with self._path.open("a", encoding="utf-8") as f:
-                f.write(trace.model_dump_json() + "\n")
+            with self._lock:
+                self._path.parent.mkdir(parents=True, exist_ok=True)
+                with self._path.open("a", encoding="utf-8") as f:
+                    f.write(trace.model_dump_json() + "\n")
         except OSError as exc:
             self._logger.warning("Не удалось записать трейс в %s: %s", self._path, exc)

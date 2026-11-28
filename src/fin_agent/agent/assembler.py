@@ -93,7 +93,22 @@ def _fmt_money(value: Decimal | int | float) -> str:
     return f"{dec:,.2f}".replace(",", " ").replace(".", ",")
 
 
+def _render_ambiguous_counterparty(payload: dict[str, Any], label: str) -> str:
+    q = payload.get("counterparty_query", "")
+    cands = payload.get("candidates") or []
+    cand_list = "; ".join(
+        f"{c['name']} (ИНН {c['inn']}, тип {c.get('type', '-')})" for c in cands
+    )
+    return (
+        f"Запрос «{q}» неоднозначен ({label}): найдено {len(cands)} контрагента — "
+        f"{cand_list}. Суммы не показаны, чтобы не смешать разные юрлица; "
+        "уточните полное наименование или ИНН."
+    )
+
+
 def _render_receivables(payload: dict[str, Any]) -> str:
+    if payload.get("ambiguous"):
+        return _render_ambiguous_counterparty(payload, "дебиторская задолженность")
     rep_date = payload.get("reporting_date", "2026-07-31")
     grouped = payload.get("grouped")
     if grouped:
@@ -146,7 +161,10 @@ def _render_receivables(payload: dict[str, Any]) -> str:
 
 
 def _render_payables(payload: dict[str, Any]) -> str:
+    if payload.get("ambiguous"):
+        return _render_ambiguous_counterparty(payload, "кредиторская задолженность")
     rep_date = payload.get("reporting_date", "2026-07-31")
+    is_paid = payload.get("amount_field") == "paid"
     grouped = payload.get("grouped")
     if grouped:
         items: list[str] = []
@@ -159,10 +177,15 @@ def _render_payables(payload: dict[str, Any]) -> str:
             items.append(
                 f"{idx}. {grp[label_key]} — {_fmt_money(grp['total'])} RUB ({invs})"
             )
-        return (
-            f"Кредиторская задолженность по группам (компания должна поставщикам на {rep_date}): "
-            f"{'; '.join(items)}."
+        prefix = (
+            f"Оплаченные счета поставщикам по группам (на {rep_date})"
+            if is_paid
+            else (
+                "Кредиторская задолженность по группам "
+                f"(компания должна поставщикам на {rep_date})"
+            )
         )
+        return f"{prefix}: {'; '.join(items)}."
 
     matched_cps = payload.get("matched_counterparties") or []
     total = _fmt_money(payload["total"])
@@ -174,10 +197,27 @@ def _render_payables(payload: dict[str, Any]) -> str:
         if matched_cps
         else "поставщиками"
     )
+    paid_target = (
+        f"поставщику {', '.join(dict.fromkeys(matched_cps))}"
+        if matched_cps
+        else "поставщикам"
+    )
     if count == 0:
+        if is_paid:
+            return f"Оплаченные счета {paid_target} на {rep_date} отсутствуют (0,00 RUB)."
         return (
             f"Кредиторская задолженность компании перед {target} на {rep_date} "
             f"составляет 0,00 RUB."
+        )
+    if is_paid:
+        details = "; ".join(
+            f"{r['number']} ({r['counterparty']}) — оплачено {_fmt_money(r['paid'])} RUB, "
+            f"дата {r['date']}"
+            for r in records[:5]
+        )
+        return (
+            f"Оплаченные счета {paid_target} на {rep_date} "
+            f"составляют {total} RUB по {count} счетам (расчёт: {expr}; {details})."
         )
     details = "; ".join(
         f"{r['number']} ({r['counterparty']}) — {_fmt_money(r['remaining'])} RUB, "
@@ -191,6 +231,8 @@ def _render_payables(payload: dict[str, Any]) -> str:
 
 
 def _render_turnovers(payload: dict[str, Any]) -> str:
+    if payload.get("ambiguous"):
+        return _render_ambiguous_counterparty(payload, "обороты")
     flow = str(payload.get("flow", ""))
     label = FLOW_LABELS.get(flow, f"Оборот ({flow})")
     pf = payload.get("period_filter") or {}
@@ -473,7 +515,9 @@ def _build_deterministic_no_data_answer(ok_tools: list[ToolExecutionResult]) -> 
     missing_subjects = [r.subject_query for r in ok_tools if r.subject_query]
     if missing_subjects:
         joined = ", ".join(dict.fromkeys(missing_subjects))
-        return f"Данные по запросу отсутствуют в выгрузке 1С (не найден контрагент: {joined})."
+        if all(s.casefold().startswith(("счёт ", "счет ")) for s in missing_subjects):
+            return f"Данные по запросу отсутствуют в выгрузке 1С (не найден {joined})."
+        return f"Данные по запросу отсутствуют в выгрузке 1С (не найден объект: {joined})."
     return "Данные по запросу отсутствуют в выгрузке 1С и регламентах."
 
 
@@ -746,6 +790,17 @@ class ResponseAssembler:
 
         if (failed_tools or unresolved_subjects or ambiguous_targeted) and status == "ok":
             status = "partial"
+
+        # Если модель явно указала неполноту покрытия (partial / no_data),
+        # не затираем это на "ok": честно помечаем ответ как partial с системным предупреждением.
+        if json_valid and llm_payload.status in ("partial", "no_data") and status == "ok":
+            status = "partial"
+            gap_note = (
+                "Часть запрошенных сведений отсутствует в выгрузке 1С (01.01.2026–31.07.2026) "
+                "или регламентах; приведены только подтверждённые смежные данные."
+            )
+            warnings.append(gap_note)
+            answer_sections.append(gap_note)
 
         if not answer_sections:
             return AskResponse(

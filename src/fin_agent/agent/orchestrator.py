@@ -27,12 +27,14 @@ def estimate_input_tokens(
     messages: list[dict[str, Any]],
     tools: list[dict[str, Any]] | None = None,
 ) -> int:
-    """Консервативная оценка входных токенов до вызова LLM (для кириллицы ~3–4 симв./токен)."""
+    """Консервативная оценка входных токенов до вызова LLM (учитывает кириллицу ~2 симв./токен)."""
     payload: dict[str, Any] = {"messages": messages}
     if tools:
         payload["tools"] = tools
     raw = json.dumps(payload, ensure_ascii=False)
-    return max(1, math.ceil(len(raw) / 4))
+    cyrillic_chars = sum(1 for ch in raw if "\u0400" <= ch <= "\u04ff")
+    other_chars = len(raw) - cyrillic_chars
+    return max(1, math.ceil(cyrillic_chars / 2.0 + other_chars / 4.0))
 
 
 def _compact_payload_for_llm(payload: dict[str, Any]) -> dict[str, Any]:
