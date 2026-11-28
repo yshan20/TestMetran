@@ -1,4 +1,4 @@
-"""Регрессионные тесты по всем 8 дефектам повторной приёмки (включая HTTP POST /ask и CSV)."""
+"""Интеграционные и регрессионные тесты инвариантов ответа, RAG, агрегации, бюджета и бенчмарка."""
 
 from __future__ import annotations
 
@@ -73,10 +73,10 @@ def _load_benchmark_module() -> Any:
     return mod
 
 
-# --- Дефект 1: финансовое утверждение, сбой инструмента и no_data ---
+# --- Финансовые утверждения, сбой инструмента и no_data ---
 
 
-def test_defect1_http_ask_rejects_contradictory_1_ruble_for_romashka(tmp_path: Path) -> None:
+def test_http_ask_rejects_contradictory_1_ruble_for_romashka(tmp_path: Path) -> None:
     mock_llm = ControlledMockLLM(
         [
             LLMResponse(
@@ -124,7 +124,7 @@ def test_defect1_http_ask_rejects_contradictory_1_ruble_for_romashka(tmp_path: P
     assert body["warnings"] == []
 
 
-def test_defect1_tool_failure_cannot_return_ok(tmp_path: Path) -> None:
+def test_tool_failure_cannot_return_ok(tmp_path: Path) -> None:
     mock_llm = ControlledMockLLM(
         [
             LLMResponse(
@@ -160,7 +160,7 @@ def test_defect1_tool_failure_cannot_return_ok(tmp_path: Path) -> None:
     assert resp.warnings
 
 
-def test_defect1_no_data_overrides_hallucinated_ok(tmp_path: Path) -> None:
+def test_no_data_overrides_hallucinated_ok(tmp_path: Path) -> None:
     mock_llm = ControlledMockLLM(
         [
             LLMResponse(
@@ -196,10 +196,10 @@ def test_defect1_no_data_overrides_hallucinated_ok(tmp_path: Path) -> None:
     assert resp.sources == []
 
 
-# --- Дефект 2: RAG без подтверждённой цитаты и положительный случай с дословной цитатой ---
+# --- RAG: блокировка выдуманной цитаты и подтверждение дословной цитаты ---
 
 
-def test_defect2_http_ask_rag_fabricated_quote_blocks_recommendation(tmp_path: Path) -> None:
+def test_http_ask_rag_fabricated_quote_blocks_recommendation(tmp_path: Path) -> None:
     mock_llm = ControlledMockLLM(
         [
             LLMResponse(
@@ -248,7 +248,7 @@ def test_defect2_http_ask_rag_fabricated_quote_blocks_recommendation(tmp_path: P
     assert body["warnings"]
 
 
-def test_defect2_http_ask_rag_verbatim_quote_positive_case(tmp_path: Path) -> None:
+def test_http_ask_rag_verbatim_quote_positive_case(tmp_path: Path) -> None:
     verbatim = (
         "При просрочке от 45 дней задолженность включается в расчёт резерва по сомнительным долгам"
     )
@@ -304,10 +304,10 @@ def test_defect2_http_ask_rag_verbatim_quote_positive_case(tmp_path: Path) -> No
     assert "от 45 дней" in src["quote"]
 
 
-# --- Дефект 3: разделение агрегации/фильтрации/ранжирования и лимита детализации ---
+# --- Разделение агрегации/фильтрации/ранжирования и лимита детализации ---
 
 
-def test_defect3_turnovers_q2_full_aggregation_with_limit_3() -> None:
+def test_turnovers_q2_full_aggregation_with_limit_3() -> None:
     conn = load_csvs_into_sqlite(DATA_DIR, REPORTING_DATE)
     repo = SqliteFinanceRepository(conn, REPORTING_DATE)
 
@@ -330,7 +330,7 @@ def test_defect3_turnovers_q2_full_aggregation_with_limit_3() -> None:
     assert len(res["record_ids"]) == 11
 
 
-def test_defect3_receivables_and_payables_full_sample_with_small_limit() -> None:
+def test_receivables_and_payables_full_sample_with_small_limit() -> None:
     conn = load_csvs_into_sqlite(DATA_DIR, REPORTING_DATE)
     repo = SqliteFinanceRepository(conn, REPORTING_DATE)
 
@@ -358,10 +358,10 @@ def test_defect3_receivables_and_payables_full_sample_with_small_limit() -> None
     assert len(payables["record_ids"]) == 7
 
 
-# --- Дефект 4: query_payables(group_by="counterparty", top_n=1) проверяемость сумм ---
+# --- Проверяемость сумм при группировке КЗ (group_by="counterparty", top_n=1) ---
 
 
-def test_defect4_payables_group_by_top1_matches_sources() -> None:
+def test_payables_group_by_top1_matches_sources() -> None:
     conn = load_csvs_into_sqlite(DATA_DIR, REPORTING_DATE)
     repo = SqliteFinanceRepository(conn, REPORTING_DATE)
     tool = QueryPayablesTool(repo)
@@ -386,10 +386,10 @@ def test_defect4_payables_group_by_top1_matches_sources() -> None:
     assert csv_sum == calc.result == Decimal("3035248.85")
 
 
-# --- Дефект 5: отражение допущения об отсутствии обеспечения по п. 4.2 УП ---
+# --- Отражение допущения об отсутствии обеспечения по п. 4.2 УП ---
 
 
-def test_defect5_reserve_exposes_collateral_limitation_in_user_response(tmp_path: Path) -> None:
+def test_reserve_exposes_collateral_limitation_in_user_response(tmp_path: Path) -> None:
     mock_llm = ControlledMockLLM(
         [
             LLMResponse(
@@ -435,10 +435,10 @@ def test_defect5_reserve_exposes_collateral_limitation_in_user_response(tmp_path
     assert "обеспечени" in body["answer"].casefold()
 
 
-# --- Дефект 6: бюджет токенов до вызова, max_tokens и фактическое превышение ---
+# --- Бюджет токенов до вызова, max_tokens и фактическое превышение ---
 
 
-def test_defect6_token_budget_1000_blocks_before_call_when_input_exceeds(tmp_path: Path) -> None:
+def test_token_budget_1000_blocks_before_call_when_input_exceeds(tmp_path: Path) -> None:
     mock_llm = ControlledMockLLM(
         [
             LLMResponse(
@@ -456,7 +456,7 @@ def test_defect6_token_budget_1000_blocks_before_call_when_input_exceeds(tmp_pat
     assert any("бюджет" in w.casefold() for w in resp.warnings)
 
 
-def test_defect6_sets_max_tokens_and_rejects_actual_usage_overflow(tmp_path: Path) -> None:
+def test_sets_max_tokens_and_rejects_actual_usage_overflow(tmp_path: Path) -> None:
     # Компактный реестр инструментов позволяет сделать вызов в рамках бюджета 1000,
     # а модель возвращает фактический usage=1500 -> обязательный отказ (status="error")
     mock_llm = ControlledMockLLM(
@@ -490,10 +490,10 @@ def test_defect6_sets_max_tokens_and_rejects_actual_usage_overflow(tmp_path: Pat
     assert any("1500" in w and "1000" in w for w in resp.warnings)
 
 
-# --- Дефект 7: benchmark.py не засчитывает HTTP 200 + status=error и не ставит нули без трейса ---
+# --- Корректный учёт статусов и корреляция trace_id в benchmark.py ---
 
 
-def test_defect7_benchmark_accounting_and_trace_correlation(tmp_path: Path) -> None:
+def test_benchmark_accounting_and_trace_correlation(tmp_path: Path) -> None:
     bench = _load_benchmark_module()
     trace_path = tmp_path / "traces.jsonl"
 
@@ -592,10 +592,10 @@ def test_defect7_benchmark_accounting_and_trace_correlation(tmp_path: Path) -> N
     assert matched["usage"]["total_tokens"] == 600
 
 
-# --- Дефект 8: защита .gitignore от локальных .env* файлов ---
+# --- Защита .gitignore от локальных .env* файлов ---
 
 
-def test_defect8_gitignore_covers_env_variants_and_keeps_example() -> None:
+def test_gitignore_covers_env_variants_and_keeps_example() -> None:
     lines = [
         line.strip()
         for line in Path(".gitignore").read_text(encoding="utf-8").splitlines()
@@ -609,7 +609,7 @@ def test_defect8_gitignore_covers_env_variants_and_keeps_example() -> None:
 # --- Формальный инвариант (correct-by-construction): направление долга, ставки RAG, 2 тула ---
 
 
-def test_revise1_http_ask_rejects_inverted_debt_direction_and_accepts_correct(
+def test_http_ask_rejects_inverted_debt_direction_and_accepts_correct(
     tmp_path: Path,
 ) -> None:
     # Негативный кейс: query_receivables, модель пишет «Мы задолжали» и инжектит warnings
@@ -698,7 +698,7 @@ def test_revise1_http_ask_rejects_inverted_debt_direction_and_accepts_correct(
     ]
 
 
-def test_revise2_http_ask_rag_rejects_wrong_45_and_99_percent_rate_and_emits_50(
+def test_http_ask_rag_rejects_wrong_45_and_99_percent_rate_and_emits_50(
     tmp_path: Path,
 ) -> None:
     quote = (
@@ -758,7 +758,7 @@ def test_revise2_http_ask_rag_rejects_wrong_45_and_99_percent_rate_and_emits_50(
         assert body["sources"][0]["type"] == "document"
 
 
-def test_revise3_two_tool_and_hybrid_and_top5_grounded_by_construction(tmp_path: Path) -> None:
+def test_two_tool_and_hybrid_and_top5_grounded_by_construction(tmp_path: Path) -> None:
     cfg = _make_settings(tmp_path)
 
     # 1. Двухинструментный ответ (ДЗ + КЗ по двойному контрагенту ООО Вектор)
@@ -895,13 +895,13 @@ def test_revise3_two_tool_and_hybrid_and_top5_grounded_by_construction(tmp_path:
     assert "5. ООО ДорСервис — 2 186 083,22 RUB" in tb["answer"]
 
 
-# --- Приёмка d5dcc80: привязка субъекта при расширении поиска и вложенный ```json``` ---
+# --- Привязка субъекта при расширении поиска и вложенный ```json``` ---
 
 
-def test_revise4_unknown_subject_with_exploratory_broadening_returns_no_data(
+def test_unknown_subject_with_exploratory_broadening_returns_no_data(
     tmp_path: Path,
 ) -> None:
-    # Точная последовательность из live-results.json по «Квазипульсар»
+    # Последовательность вызовов при расширении поиска по отсутствующему контрагенту «Квазипульсар»
     llm = ControlledMockLLM(
         [
             LLMResponse(
@@ -971,7 +971,7 @@ def test_revise4_unknown_subject_with_exploratory_broadening_returns_no_data(
     assert "Квазипульсар" in body["answer"]
 
 
-def test_revise4_alternate_spelling_and_compound_two_subjects(tmp_path: Path) -> None:
+def test_alternate_spelling_and_compound_two_subjects(tmp_path: Path) -> None:
     cfg = _make_settings(tmp_path)
 
     # 1. Другая форма того же юрлица («А.А. Смирнов» -> справочник -> «ИП Смирнов А.А.») => ok
@@ -1107,7 +1107,7 @@ def test_revise4_alternate_spelling_and_compound_two_subjects(tmp_path: Path) ->
     assert any("Квазипульсар" in w for w in b_comp["warnings"])
 
 
-def test_revise5_parse_llm_final_json_preserves_quotes_with_nested_fence(tmp_path: Path) -> None:
+def test_parse_llm_final_json_preserves_quotes_with_nested_fence(tmp_path: Path) -> None:
     quote = (
         "При просрочке от 45 дней задолженность включается в расчёт "
         "резерва по сомнительным долгам"
